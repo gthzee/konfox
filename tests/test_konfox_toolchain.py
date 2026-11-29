@@ -1625,6 +1625,122 @@ class KonfoxToolchainTests(unittest.TestCase):
             # Re-running apply_branding() is idempotent on already-patched SFX
             apply_branding.apply_branding(ff, brand_dir, rasterize=True)
 
+    def test_run17_settings_ui_cleanup_and_idempotency(self) -> None:
+        # 1. Verify sponsor-removal & moreFromMozilla=false prefs in firefox-branding.js
+        bjs = (ROOT / "branding/konfox/pref/firefox-branding.js").read_text(encoding="utf-8")
+        for pref_line in (
+            'pref("network.http.http3.enable", false);',
+            'pref("browser.newtabpage.activity-stream.showSponsored", false);',
+            'pref("browser.newtabpage.activity-stream.system.showSponsored", false);',
+            'pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);',
+            'pref("browser.newtabpage.activity-stream.showSponsoredCheckboxes", false);',
+            'pref("browser.topsites.contile.enabled", false);',
+            'pref("browser.urlbar.suggest.quicksuggest.sponsored", false);',
+            'pref("browser.preferences.moreFromMozilla", false);',
+        ):
+            self.assertIn(pref_line, bjs)
+
+        # 2. Exercise all 8 files in Step 29 and verify exact edits & idempotency
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            files = {
+                "browser/extensions/newtab/lib/ActivityStream.sys.mjs": (
+                    "function showSpocs({ geo }) {\n  return true;\n}\n"
+                    '    "showSponsored",\n    {\n      title: "User pref for sponsored Pocket content",\n      value: true,\n    },\n'
+                    '    "showSponsoredTopSites",\n    {\n      title: "Show sponsored top sites",\n      value: true,\n    },\n'
+                    '    "showSponsoredCheckboxes",\n    {\n      title:\n'
+                    '        "\'Support Firefox\' pref on \'about:settings#home\' page. Toggles all sponsored results on and off at the same time",\n'
+                    "      value: true,\n    },\n"
+                ),
+                "browser/extensions/newtab/lib/AboutPreferences.sys.mjs": (
+                    '      id: "supportFirefox",\n'
+                    '      pref: "browser.newtabpage.activity-stream.showSponsoredCheckboxes",\n'
+                    '      id: "sponsoredShortcuts",\n'
+                    '      pref: "browser.newtabpage.activity-stream.showSponsoredTopSites",\n'
+                    '      id: "sponsoredStories",\n'
+                    '      pref: "browser.newtabpage.activity-stream.showSponsored",\n'
+                    '      deps: ["systemTopstories", "stories"],\n'
+                    "      visible: ({ systemTopstories }) => !!systemTopstories.value,\n"
+                    '      id: "supportFirefoxPromo",\n'
+                    '      deps: ["supportFirefox"],\n'
+                ),
+                "browser/components/preferences/config/search.mjs": (
+                    '  id: "firefoxSuggestSponsored",\n'
+                    '  pref: "browser.urlbar.suggest.quicksuggest.sponsored",\n'
+                    "  deps: [\n"
+                    '    "firefoxSuggestAll",\n'
+                    '    "quickSuggestEnabledPref",\n'
+                    '    "quickSuggestSettingsUiPref",\n'
+                    '    "nimbusListener",\n'
+                    "  ],\n"
+                    "  visible: determineSuggestionSettingsVisibility,\n"
+                ),
+                "browser/components/preferences/config/default-browser.mjs": (
+                    '      imagesrc: "chrome://global/skin/illustrations/kit-happy.svg",\n'
+                    '      imagedisplay: "cover",\n'
+                    '      imagesrc: "chrome://global/skin/illustrations/kit-concerned.svg",\n'
+                    '      imagedisplay: "cover",\n'
+                ),
+                "browser/components/shell/CustomIconManager.sys.mjs": (
+                    "export const ICON_CATALOG = Object.freeze({\n"
+                    "  default: Object.freeze({ iconResourceId: 0 }),\n"
+                    "  retro2004: Object.freeze({ iconResourceId: 1100 }),\n"
+                    "  kit: Object.freeze({ iconResourceId: 1107, gated: true }),\n"
+                    "});\n"
+                ),
+                "browser/components/preferences/preferences.js": (
+                    '    groupIds: ["updates", "support", "newsletter"],\n'
+                    '    groupIds: ["notificationsEntry", "permissions", "dataCollection"],\n'
+                    '    visible: () => NimbusFeatures.moreFromMozilla.getVariable("enabled"),\n'
+                    '        groupIds: ["browserIconBasic", "browserIconBonus"],\n'
+                ),
+                "browser/components/preferences/preferences.xhtml": (
+                    '      <html:moz-page-nav-button id="category-more-from-mozilla"\n'
+                    '        hidden="true"\n'
+                    '        view="paneMoreFromMozilla">\n'
+                    "      </html:moz-page-nav-button>\n"
+                    '      <html:moz-page-nav-button id="helpButton"\n'
+                    '        slot="secondary-nav"\n'
+                    '        support-page="preferences"\n'
+                    '        data-l10n-id="help-button-label2">\n'
+                    "      </html:moz-page-nav-button>\n"
+                ),
+                "browser/base/content/aboutDialog.xhtml": (
+                    '                <label id="aboutDialogHelpLink" is="text-link" data-l10n-id="aboutdialog-help-user"/>\n'
+                ),
+            }
+            for rel, content in files.items():
+                p = ff / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            touched = apply_win7_patches.patch_konfox_settings_and_ui_cleanup(ff, False)
+            self.assertEqual(len(touched), 8)
+
+            self.assertIn("return false;", (ff / "browser/extensions/newtab/lib/ActivityStream.sys.mjs").read_text())
+            self.assertEqual((ff / "browser/extensions/newtab/lib/AboutPreferences.sys.mjs").read_text().count("visible: () => false,"), 4)
+            self.assertIn("visible: () => false,", (ff / "browser/components/preferences/config/search.mjs").read_text())
+            db = (ff / "browser/components/preferences/config/default-browser.mjs").read_text()
+            self.assertNotIn("kit-happy.svg", db)
+            self.assertNotIn("kit-concerned.svg", db)
+            self.assertEqual(db.count('imagesrc: "chrome://branding/content/about-logo.svg"'), 2)
+            cim = (ff / "browser/components/shell/CustomIconManager.sys.mjs").read_text()
+            self.assertIn('preview: "chrome://branding/content/icon64.png"', cim)
+            self.assertNotIn("retro2004", cim)
+            self.assertNotIn("kit:", cim)
+            pjs = (ff / "browser/components/preferences/preferences.js").read_text()
+            self.assertIn('groupIds: ["updates"]', pjs)
+            self.assertIn('groupIds: ["notificationsEntry", "permissions"]', pjs)
+            self.assertIn("visible: () => false,", pjs)
+            self.assertIn('groupIds: ["browserIconBasic"]', pjs)
+            px = (ff / "browser/components/preferences/preferences.xhtml").read_text()
+            self.assertNotIn('id="helpButton"', px)
+            self.assertIn('style="display: none;"', px)
+            self.assertIn('hidden="true"', (ff / "browser/base/content/aboutDialog.xhtml").read_text())
+
+            # Pass 2: 100% idempotent
+            self.assertEqual(apply_win7_patches.patch_konfox_settings_and_ui_cleanup(ff, False), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

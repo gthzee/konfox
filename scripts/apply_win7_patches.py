@@ -5008,6 +5008,277 @@ def patch_konfox_profile_launcher_and_telemetry(firefox_dir: Path, dry_run: bool
     return touched
 
 
+def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> list[str]:
+    """
+    Step 29: Clean up Könfox Nightly Settings & UI:
+      29a. Disable sponsored New Tab tiles/stories/checkboxes in ActivityStream.sys.mjs.
+      29b. Remove "Support Könfox" / sponsored toggles from about:preferences#home
+           (AboutPreferences.sys.mjs).
+      29c. Hide sponsored address bar suggestions in about:preferences#search (search.mjs).
+      29d. Replace Mozilla Kit mascot icons in Default Browser promo (default-browser.mjs)
+           with chrome://branding/content/about-logo.svg.
+      29e. Keep ONLY our Könfox default icon in CustomIconManager.sys.mjs ICON_CATALOG
+           (Appearance > More icons).
+      29f. Update browser/components/preferences/preferences.js:
+           - Remove "support" & "newsletter" from About Könfox Nightly pane.
+           - Remove "dataCollection" from Permissions and data pane.
+           - Permanently hide "More from Könfox Project" pane.
+           - Remove "browserIconBonus" group from Appearance > More icons pane.
+      29g. Remove "Könfox Nightly support" (#helpButton) and permanently hide
+           "More from Könfox Project" (#category-more-from-mozilla) in preferences.xhtml.
+      29h. Hide support link (#aboutDialogHelpLink) in classic aboutDialog.xhtml.
+    """
+    touched: list[str] = []
+
+    def _edit(rel_path: str, replacements: list[tuple[str, str]], marker: str) -> None:
+        p = firefox_dir / rel_path
+        if not p.is_file():
+            return
+        orig = p.read_text(encoding="utf-8", errors="replace")
+        if marker in orig:
+            return
+        patched = orig
+        for old, new in replacements:
+            if old in patched:
+                patched = patched.replace(old, new, 1)
+        if patched != orig:
+            if not dry_run:
+                p.write_text(patched, encoding="utf-8")
+            touched.append(rel_path)
+
+    # 29a. ActivityStream.sys.mjs — disable sponsored stories, sponsored tiles & checkboxes
+    _edit(
+        "browser/extensions/newtab/lib/ActivityStream.sys.mjs",
+        [
+            (
+                "function showSpocs({ geo }) {\n",
+                "function showSpocs({ geo }) {\n"
+                "  // [Könfox] Sponsors removed.\n"
+                "  return false;\n",
+            ),
+            (
+                '    "showSponsored",\n'
+                "    {\n"
+                '      title: "User pref for sponsored Pocket content",\n'
+                "      value: true,\n",
+                '    "showSponsored",\n'
+                "    {\n"
+                '      title: "User pref for sponsored Pocket content",\n'
+                "      value: false,\n",
+            ),
+            (
+                '    "showSponsoredTopSites",\n'
+                "    {\n"
+                '      title: "Show sponsored top sites",\n'
+                "      value: true,\n",
+                '    "showSponsoredTopSites",\n'
+                "    {\n"
+                '      title: "Show sponsored top sites",\n'
+                "      value: false,\n",
+            ),
+            (
+                '    "showSponsoredCheckboxes",\n'
+                "    {\n"
+                "      title:\n"
+                '        "\'Support Firefox\' pref on \'about:settings#home\' page. Toggles all sponsored results on and off at the same time",\n'
+                "      value: true,\n",
+                '    "showSponsoredCheckboxes",\n'
+                "    {\n"
+                "      title:\n"
+                '        "\'Support Firefox\' pref on \'about:settings#home\' page. Toggles all sponsored results on and off at the same time",\n'
+                "      value: false,\n",
+            ),
+        ],
+        marker="[Könfox] Sponsors removed.",
+    )
+
+    # 29b. AboutPreferences.sys.mjs — hide "Support Firefox" / sponsor toggles from Home settings
+    _edit(
+        "browser/extensions/newtab/lib/AboutPreferences.sys.mjs",
+        [
+            (
+                '      id: "supportFirefox",\n'
+                '      pref: "browser.newtabpage.activity-stream.showSponsoredCheckboxes",',
+                '      id: "supportFirefox",\n'
+                '      pref: "browser.newtabpage.activity-stream.showSponsoredCheckboxes",\n'
+                "      // [Könfox] Sponsors UI removed from Home settings.\n"
+                "      visible: () => false,",
+            ),
+            (
+                '      id: "sponsoredShortcuts",\n'
+                '      pref: "browser.newtabpage.activity-stream.showSponsoredTopSites",',
+                '      id: "sponsoredShortcuts",\n'
+                '      pref: "browser.newtabpage.activity-stream.showSponsoredTopSites",\n'
+                "      visible: () => false,",
+            ),
+            (
+                '      id: "sponsoredStories",\n'
+                '      pref: "browser.newtabpage.activity-stream.showSponsored",\n'
+                '      deps: ["systemTopstories", "stories"],\n'
+                "      visible: ({ systemTopstories }) => !!systemTopstories.value,",
+                '      id: "sponsoredStories",\n'
+                '      pref: "browser.newtabpage.activity-stream.showSponsored",\n'
+                '      deps: ["systemTopstories", "stories"],\n'
+                "      visible: () => false,",
+            ),
+            (
+                '      id: "supportFirefoxPromo",\n'
+                '      deps: ["supportFirefox"],',
+                '      id: "supportFirefoxPromo",\n'
+                '      deps: ["supportFirefox"],\n'
+                "      visible: () => false,",
+            ),
+        ],
+        marker="[Könfox] Sponsors UI removed from Home settings.",
+    )
+
+    # 29c. search.mjs — hide "Sponsored suggestions" in Search settings
+    _edit(
+        "browser/components/preferences/config/search.mjs",
+        [
+            (
+                '  id: "firefoxSuggestSponsored",\n'
+                '  pref: "browser.urlbar.suggest.quicksuggest.sponsored",\n'
+                "  deps: [\n"
+                '    "firefoxSuggestAll",\n'
+                '    "quickSuggestEnabledPref",\n'
+                '    "quickSuggestSettingsUiPref",\n'
+                '    "nimbusListener",\n'
+                "  ],\n"
+                "  visible: determineSuggestionSettingsVisibility,",
+                '  id: "firefoxSuggestSponsored",\n'
+                '  pref: "browser.urlbar.suggest.quicksuggest.sponsored",\n'
+                "  deps: [\n"
+                '    "firefoxSuggestAll",\n'
+                '    "quickSuggestEnabledPref",\n'
+                '    "quickSuggestSettingsUiPref",\n'
+                '    "nimbusListener",\n'
+                "  ],\n"
+                "  // [Könfox] Sponsors removed from Search settings.\n"
+                "  visible: () => false,",
+            ),
+        ],
+        marker="[Könfox] Sponsors removed from Search settings.",
+    )
+
+    # 29d. default-browser.mjs — replace Mozilla Kit mascot with Könfox logo
+    _edit(
+        "browser/components/preferences/config/default-browser.mjs",
+        [
+            (
+                '      imagesrc: "chrome://global/skin/illustrations/kit-happy.svg",\n'
+                '      imagedisplay: "cover",',
+                '      // [Könfox] Use Könfox logo instead of Mozilla Kit mascot.\n'
+                '      imagesrc: "chrome://branding/content/about-logo.svg",\n'
+                '      imagedisplay: "padded",',
+            ),
+            (
+                '      imagesrc: "chrome://global/skin/illustrations/kit-concerned.svg",\n'
+                '      imagedisplay: "cover",',
+                '      // [Könfox] Use Könfox logo instead of Mozilla Kit mascot.\n'
+                '      imagesrc: "chrome://branding/content/about-logo.svg",\n'
+                '      imagedisplay: "padded",',
+            ),
+        ],
+        marker="[Könfox] Use Könfox logo instead of Mozilla Kit mascot.",
+    )
+
+    # 29e. CustomIconManager.sys.mjs — keep ONLY our Könfox default icon
+    cim = firefox_dir / "browser/components/shell/CustomIconManager.sys.mjs"
+    if cim.is_file():
+        orig = cim.read_text(encoding="utf-8", errors="replace")
+        if "[Könfox] Only keep default Könfox icon." not in orig:
+            patched = re.sub(
+                r"export const ICON_CATALOG = Object\.freeze\(\{.*?\n\}\);",
+                (
+                    "// [Könfox] Only keep default Könfox icon.\n"
+                    "export const ICON_CATALOG = Object.freeze({\n"
+                    "  default: Object.freeze({\n"
+                    "    iconResourceId: 0,\n"
+                    '    preview: "chrome://branding/content/icon64.png",\n'
+                    '    l10nId: "appearance-browser-icon-default",\n'
+                    "  }),\n"
+                    "});"
+                ),
+                orig,
+                count=1,
+                flags=re.DOTALL,
+            )
+            if patched != orig:
+                if not dry_run:
+                    cim.write_text(patched, encoding="utf-8")
+                touched.append("browser/components/shell/CustomIconManager.sys.mjs")
+
+    # 29f. preferences.js — remove support/newsletter from About, dataCollection from Permissions & Data,
+    #      hide More from Könfox Project, and remove Bonus icons group from Appearance > More icons
+    _edit(
+        "browser/components/preferences/preferences.js",
+        [
+            (
+                '    groupIds: ["updates", "support", "newsletter"],',
+                '    // [Könfox] Remove support & newsletter from About Könfox Nightly.\n'
+                '    groupIds: ["updates"],',
+            ),
+            (
+                '    groupIds: ["notificationsEntry", "permissions", "dataCollection"],',
+                '    // [Könfox] Remove dataCollection from Permissions and data.\n'
+                '    groupIds: ["notificationsEntry", "permissions"],',
+            ),
+            (
+                '    visible: () => NimbusFeatures.moreFromMozilla.getVariable("enabled"),',
+                '    // [Könfox] Remove More from Könfox Project.\n'
+                "    visible: () => false,",
+            ),
+            (
+                '        groupIds: ["browserIconBasic", "browserIconBonus"],',
+                '        // [Könfox] Keep only our Könfox icon (no Bonus icons / Kit mascot).\n'
+                '        groupIds: ["browserIconBasic"],',
+            ),
+        ],
+        marker="[Könfox] Remove support & newsletter from About Könfox Nightly.",
+    )
+
+    # 29g. preferences.xhtml — remove #helpButton ("Könfox Nightly support") & hide #category-more-from-mozilla
+    pxhtml = firefox_dir / "browser/components/preferences/preferences.xhtml"
+    if pxhtml.is_file():
+        orig = pxhtml.read_text(encoding="utf-8", errors="replace")
+        if "[Könfox] Removed Könfox Nightly support button" not in orig:
+            patched = re.sub(
+                r'\s*<html:moz-page-nav-button\s+id="helpButton"[^>]*>\s*</html:moz-page-nav-button>',
+                "\n      <!-- [Könfox] Removed Könfox Nightly support button -->",
+                orig,
+                count=1,
+                flags=re.DOTALL,
+            )
+            patched = patched.replace(
+                '<html:moz-page-nav-button id="category-more-from-mozilla"\n'
+                '        hidden="true"',
+                '<html:moz-page-nav-button id="category-more-from-mozilla"\n'
+                '        hidden="true"\n'
+                '        style="display: none;"',
+                1,
+            )
+            if patched != orig:
+                if not dry_run:
+                    pxhtml.write_text(patched, encoding="utf-8")
+                touched.append("browser/components/preferences/preferences.xhtml")
+
+    # 29h. aboutDialog.xhtml — hide classic About dialog support link
+    _edit(
+        "browser/base/content/aboutDialog.xhtml",
+        [
+            (
+                '<label id="aboutDialogHelpLink" is="text-link" data-l10n-id="aboutdialog-help-user"/>',
+                '<!-- [Könfox] Hide About dialog support link -->\n'
+                '                <label id="aboutDialogHelpLink" is="text-link" hidden="true" data-l10n-id="aboutdialog-help-user"/>',
+            ),
+        ],
+        marker="[Könfox] Hide About dialog support link",
+    )
+
+    return touched
+
+
 def patch_bootstrapped_windows_rs(windows_rs_dir: Path, dry_run: bool) -> list[str]:
     """
     Belt-and-suspenders patch for Mozilla's bootstrapped `~/.mozbuild/windows-rs`
@@ -5102,6 +5373,7 @@ def main() -> int:
         ("Win7 SVG titlebar caption icons (min/max/restore/close)", lambda: patch_win7_titlebar_icons(args.firefox_dir, args.dry_run)),
         ("Remove all AI / ML / GenAI features & AI Controls UI", lambda: patch_remove_ai_features(args.firefox_dir, args.dry_run)),
         ("Own AppData\\Konfox dir, Win7 launcher guard & complete telemetry removal", lambda: patch_konfox_profile_launcher_and_telemetry(args.firefox_dir, args.dry_run)),
+        ("Settings & UI cleanup (remove sponsors/support/newsletter/data-collection/more-from-project, Könfox default-browser & icon picker)", lambda: patch_konfox_settings_and_ui_cleanup(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()
