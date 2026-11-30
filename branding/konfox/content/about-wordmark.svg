@@ -4,15 +4,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 48" width="280" height="48">
   <defs>
     <linearGradient id="konfoxGrad" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#f49a92"/>
-      <stop offset="50%" stop-color="#a78bfa"/>
-      <stop offset="100%" stop-color="#60c4f8"/>
+      <stop offset="0%" stop-color="#5eead4"/>
+      <stop offset="50%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#8b5cf6"/>
     </linearGradient>
   </defs>
   <style>
     :root { color-scheme: light dark; }
     .word { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; font-weight: 700; font-size: 28px; fill: light-dark(#0f172a, #f8fafc); }
-    .tag  { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; font-weight: 600; font-size: 15px; fill: light-dark(#4f46e5, #93c5fd); letter-spacing: 0.08em; }
+    .tag  { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; font-weight: 600; font-size: 15px; fill: light-dark(#2563eb, #5eead4); letter-spacing: 0.08em; }
   </style>
   <text x="4" y="32" class="word">Könfox</text>
   <text x="116" y="32" class="tag">NIGHTLY</text>
