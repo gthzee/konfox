@@ -1760,6 +1760,17 @@ class KonfoxToolchainTests(unittest.TestCase):
                 ),
                 "browser/app/module.ver": "WIN32_MODULE_COMPANYNAME=Mozilla Corporation\n",
                 "browser/app/pbproxy/module.ver": "WIN32_MODULE_COMPANYNAME=Mozilla Corporation\n",
+                "browser/app/splash.rc": (
+                    "IDI_APPICON ICON FIREFOX_ICO\n"
+                    "IDI_CUSTOM_RETRO2004 ICON CUSTOM_RETRO2004_ICO\n"
+                    "IDI_CUSTOM_RETRO2017 ICON CUSTOM_RETRO2017_ICO\n"
+                    "IDI_CUSTOM_PRIDE ICON CUSTOM_PRIDE_ICO\n"
+                    "IDI_CUSTOM_MINIMAL_DARK ICON CUSTOM_MINIMAL_DARK_ICO\n"
+                    "IDI_CUSTOM_MINIMAL_LIGHT ICON CUSTOM_MINIMAL_LIGHT_ICO\n"
+                    "IDI_CUSTOM_PIXELATED ICON CUSTOM_PIXELATED_ICO\n"
+                    "IDI_CUSTOM_MOMO ICON CUSTOM_MOMO_ICO\n"
+                    "IDI_CUSTOM_KIT ICON CUSTOM_KIT_ICO\n"
+                ),
                 "browser/base/content/aboutDialog.xhtml": (
                     '            <description class="text-blurb" id="communityExperimentalDesc" data-l10n-id="community-exp">\n'
                     '              <label is="text-link" href="https://www.mozilla.org/" data-l10n-name="community-exp-mozillaLink"/>\n'
@@ -1810,11 +1821,18 @@ class KonfoxToolchainTests(unittest.TestCase):
             wk.write_text("<svg>KEEP</svg>", encoding="utf-8")
 
             touched = apply_win7_patches.patch_konfox_company_and_about_dialog(ff, False)
-            self.assertEqual(len(touched), 8)
+            self.assertEqual(len(touched), 9)
             self.assertIn('"Publisher" "${CompanyName}" 0', (ff / "browser/installer/windows/nsis/shared.nsh").read_text())
             self.assertIn("Tell Könfox Project why you uninstalled", (ff / "browser/locales/en-US/installer/custom.ftl").read_text())
-            self.assertIn("WIN32_MODULE_COMPANYNAME=Könfox Project", (ff / "browser/app/module.ver").read_text())
-            self.assertIn("WIN32_MODULE_COMPANYNAME=Könfox Project", (ff / "browser/app/pbproxy/module.ver").read_text())
+            # module.ver must be Latin-1 (0xF6 for 'ö'), never UTF-8 mojibake (0xC3 0xB6)
+            for ver_rel in ("browser/app/module.ver", "browser/app/pbproxy/module.ver"):
+                raw = (ff / ver_rel).read_bytes()
+                self.assertIn(b"WIN32_MODULE_COMPANYNAME=K\xf6nfox Project", raw)
+                self.assertNotIn(b"K\xc3\xb6nfox", raw)
+            splash = (ff / "browser/app/splash.rc").read_text(encoding="utf-8")
+            self.assertNotIn("CUSTOM_RETRO2004_ICO", splash)
+            self.assertNotIn("CUSTOM_KIT_ICO", splash)
+            self.assertEqual(splash.count("ICON FIREFOX_ICO"), 9)
             adx = (ff / "browser/base/content/aboutDialog.xhtml").read_text()
             self.assertNotIn("community-exp-mozillaLink", adx)
             self.assertNotIn("community-creditsLink", adx)
@@ -1835,6 +1853,40 @@ class KonfoxToolchainTests(unittest.TestCase):
             for rel in mascot_svgs:
                 self.assertEqual((ff / rel).read_bytes(), logo_bytes)
             self.assertEqual(wk.read_text(), "<svg>KEEP</svg>")
+
+    def test_installer_setup_ico_rgba_and_sfx_version_info(self) -> None:
+        setup_ico = ROOT / "branding" / "konfox" / "setup.ico"
+        entries = apply_branding._parse_ico(setup_ico.read_bytes())
+        self.assertEqual(set(entries.keys()), {(16, 16), (32, 32), (48, 48), (256, 256)})
+        _pl, bpp, png256 = entries[(256, 256)]
+        self.assertEqual(bpp, 32)
+        self.assertTrue(png256.startswith(b"\x89PNG\r\n\x1a\n"))
+        w, h, bit_depth, color_type = struct.unpack_from(">IIBB", png256, 16)
+        self.assertEqual((w, h, bit_depth, color_type), (256, 256, 8, 6))
+        self.assertLessEqual(len(png256), 43467)
+
+        # Verify VS_VERSION_INFO node alignment and size budget (<= 628B SFX slot)
+        fixed_info = struct.pack("<I", 0xFEEF04BD) + b"\x00" * 48
+        str_nodes = [
+            apply_branding._make_ver_node(k, (v + "\0").encode("utf-16le"), 1)
+            for k, v in (
+                ("CompanyName", "Könfox Project"),
+                ("FileDescription", "Könfox Nightly Installer"),
+                ("FileVersion", "18.05"),
+                ("LegalCopyright", "Könfox Project"),
+                ("ProductName", "Könfox Nightly"),
+                ("ProductVersion", "18.05"),
+            )
+        ]
+        st_node = apply_branding._make_ver_node("040904B0", b"", 0, str_nodes)
+        sfi_node = apply_branding._make_ver_node("StringFileInfo", b"", 0, [st_node])
+        tr_node = apply_branding._make_ver_node("Translation", struct.pack("<HH", 0x0409, 0x04B0), 0)
+        vfi_node = apply_branding._make_ver_node("VarFileInfo", b"", 0, [tr_node])
+        ver_blob = apply_branding._make_ver_node("VS_VERSION_INFO", fixed_info, 0, [sfi_node, vfi_node])
+        self.assertLessEqual(len(ver_blob), 628)
+        self.assertIn("Könfox Nightly Installer".encode("utf-16le"), ver_blob)
+        self.assertNotIn("Firefox".encode("utf-16le"), ver_blob)
+        self.assertNotIn("Mozilla".encode("utf-16le"), ver_blob)
 
 
 if __name__ == "__main__":

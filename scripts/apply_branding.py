@@ -181,6 +181,124 @@ def patch_pe_icon_resources(pe_path: Path, ico_path: Path) -> int:
     return patched
 
 
+def _pad_to_4(cur_len: int) -> bytes:
+    rem = cur_len & 3
+    return b"\x00" * (4 - rem) if rem else b""
+
+
+def _make_ver_node(
+    key: str,
+    value: bytes,
+    wtype: int,
+    children: list[bytes] = (),
+) -> bytes:
+    """Build a Win32 VS_VERSION_INFO tree node (VS_VERSIONINFO / StringFileInfo / String / Var)."""
+    key_u16 = (key + "\0").encode("utf-16le")
+    wvlen = (len(value) // 2) if wtype == 1 else len(value)
+    # Header is 6 bytes (wLength, wValueLength, wType); all Value/Child offsets
+    # must be 4-byte aligned relative to the start of the node (i.e. 6 + len(body)).
+    body = bytearray(key_u16)
+    if value or children:
+        body += _pad_to_4(6 + len(body))
+    if value:
+        body += value
+    if children:
+        body += _pad_to_4(6 + len(body))
+        for idx, child in enumerate(children):
+            body += child
+            if idx + 1 < len(children):
+                body += _pad_to_4(6 + len(body))
+    return struct.pack("<HHH", 6 + len(body), wvlen, wtype) + bytes(body)
+
+
+def patch_pe_version_info(
+    pe_path: Path,
+    *,
+    company_name: str = "Könfox Project",
+    file_description: str = "Könfox Nightly Installer",
+    product_name: str = "Könfox Nightly",
+    legal_copyright: str = "Könfox Project",
+    file_version: str = "18.05",
+    product_version: str = "18.05",
+) -> int:
+    """
+    Replace RT_VERSION (VS_VERSION_INFO) in-place inside a Windows PE binary
+    (such as `other-licenses/7zstub/firefox/7zSD.Win32.sfx`) so Windows Explorer's
+    Details Pane / Properties dialog identifies the installer as Könfox instead
+    of Mozilla Firefox.
+
+    Preserves the original 52-byte VS_FIXEDFILEINFO and VarFileInfo Translation,
+    writes a Win32-spec VS_VERSION_INFO block inside the existing slot, and
+    updates the PE OptionalHeader CheckSum. Returns the new RT_VERSION size.
+    """
+    buf = bytearray(pe_path.read_bytes())
+    if len(buf) < 0x100 or buf[:2] != b"MZ":
+        raise ValueError(f"Not a valid PE file: {pe_path}")
+    pe_off = struct.unpack_from("<I", buf, 0x3C)[0]
+    if buf[pe_off : pe_off + 4] != b"PE\x00\x00":
+        raise ValueError(f"Missing PE signature in {pe_path}")
+
+    n_sec = struct.unpack_from("<H", buf, pe_off + 6)[0]
+    opt_size = struct.unpack_from("<H", buf, pe_off + 20)[0]
+    opt_off = pe_off + 24
+    checksum_off = opt_off + 64
+    sec_off = opt_off + opt_size
+
+    rsrc_rva = rsrc_off = 0
+    for i in range(n_sec):
+        s_base = sec_off + i * 40
+        if buf[s_base : s_base + 8].rstrip(b"\x00") == b".rsrc":
+            rsrc_rva = struct.unpack_from("<I", buf, s_base + 12)[0]
+            rsrc_off = struct.unpack_from("<I", buf, s_base + 20)[0]
+            break
+    if not rsrc_off:
+        raise ValueError(f"No .rsrc section found in {pe_path}")
+
+    rt_versions = _walk_rsrc_entries(buf, rsrc_off, rsrc_rva, target_type=16)
+    if not rt_versions:
+        raise ValueError(f"No RT_VERSION found in {pe_path}")
+
+    _ver_id, (data_entry_off, slot_off, slot_cap) = next(iter(sorted(rt_versions.items())))
+    old_blob = bytes(buf[slot_off : slot_off + slot_cap])
+
+    # Extract original VS_FIXEDFILEINFO (52 bytes starting with signature 0xFEEF04BD)
+    sig_pos = old_blob.find(struct.pack("<I", 0xFEEF04BD))
+    if sig_pos == -1 or sig_pos + 52 > len(old_blob):
+        raise ValueError(f"Missing VS_FIXEDFILEINFO in {pe_path}")
+    fixed_info = old_blob[sig_pos : sig_pos + 52]
+
+    strings = [
+        ("CompanyName", company_name),
+        ("FileDescription", file_description),
+        ("FileVersion", file_version),
+        ("LegalCopyright", legal_copyright),
+        ("ProductName", product_name),
+        ("ProductVersion", product_version),
+    ]
+    str_nodes = [_make_ver_node(k, (v + "\0").encode("utf-16le"), 1) for k, v in strings]
+    st_node = _make_ver_node("040904B0", b"", 0, str_nodes)
+    sfi_node = _make_ver_node("StringFileInfo", b"", 0, [st_node])
+    tr_node = _make_ver_node("Translation", struct.pack("<HH", 0x0409, 0x04B0), 0)
+    vfi_node = _make_ver_node("VarFileInfo", b"", 0, [tr_node])
+    new_ver = _make_ver_node("VS_VERSION_INFO", fixed_info, 0, [sfi_node, vfi_node])
+
+    if len(new_ver) > slot_cap:
+        raise ValueError(
+            f"Rebuilt RT_VERSION ({len(new_ver)} bytes) exceeds existing slot capacity "
+            f"({slot_cap} bytes) in {pe_path}"
+        )
+
+    buf[slot_off : slot_off + len(new_ver)] = new_ver
+    if len(new_ver) < slot_cap:
+        buf[slot_off + len(new_ver) : slot_off + slot_cap] = b"\x00" * (slot_cap - len(new_ver))
+    struct.pack_into("<I", buf, data_entry_off + 4, len(new_ver))
+
+    new_checksum = _compute_pe_checksum(buf, checksum_off)
+    struct.pack_into("<I", buf, checksum_off, new_checksum)
+    pe_path.write_bytes(bytes(buf))
+    return len(new_ver)
+
+
 def maybe_rasterize_icons(target_branding: Path, overlay_files: set[str]) -> None:
     """
     Fallback SVG rasterization ONLY when pre-generated PNG/ICO assets were not
@@ -263,7 +381,7 @@ def apply_installer_packaging_icons(firefox_dir: Path, overlay_dir: Path) -> Non
         shutil.copy2(setup_ico_src, nsis_setup_ico)
         print(f"[konfox-branding] Installed Könfox setup icon -> {nsis_setup_ico}")
 
-    # 2. 7z SFX outer installer stub -> controls icon of konfox-*.win64.installer.exe
+    # 2. 7z SFX outer installer stub -> controls icon & Details Pane metadata of konfox-*.win64.installer.exe
     for sfx_rel in (
         "other-licenses/7zstub/firefox/7zSD.Win32.sfx",
         "other-licenses/7zstub/firefox/7zSD.ARM64.sfx",
@@ -277,7 +395,15 @@ def apply_installer_packaging_icons(firefox_dir: Path, overlay_dir: Path) -> Non
                     f"(PE CheckSum updated)"
                 )
             except Exception as exc:
-                print(f"[konfox-branding] WARNING: failed to patch {sfx_rel}: {exc}")
+                print(f"[konfox-branding] WARNING: failed to patch icons in {sfx_rel}: {exc}")
+            try:
+                ver_sz = patch_pe_version_info(sfx_path)
+                print(
+                    f"[konfox-branding] Patched RT_VERSION ({ver_sz}B) in {sfx_rel} "
+                    f"(PE CheckSum updated)"
+                )
+            except Exception as exc:
+                print(f"[konfox-branding] WARNING: failed to patch RT_VERSION in {sfx_rel}: {exc}")
 
 
 _KIT_SVG_NAME_RE = re.compile(r"(?:^|[-_])kit(?:[-_.]|$)", re.IGNORECASE)

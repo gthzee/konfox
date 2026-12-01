@@ -5374,18 +5374,54 @@ def patch_konfox_company_and_about_dialog(firefox_dir: Path, dry_run: bool) -> l
     )
 
     # 30e. PE VersionInfo CompanyName for konfox.exe & private_browsing.exe
+    #      NOTE: Mozilla's module.ver files are Windows-1252 / Latin-1 encoded
+    #      (upstream uses raw byte 0xA9 for ©), NOT UTF-8. Writing UTF-8 here
+    #      causes rc.exe to emit mojibake "KÃ¶nfox Project" in PE VersionInfo.
     for ver_rel in ("browser/app/module.ver", "browser/app/pbproxy/module.ver"):
-        _edit(
-            ver_rel,
-            [
-                (
-                    "WIN32_MODULE_COMPANYNAME=Mozilla Corporation",
-                    "# [Könfox] Rename PE CompanyName to Könfox Project.\n"
-                    "WIN32_MODULE_COMPANYNAME=Könfox Project",
-                ),
-            ],
-            marker="[Könfox] Rename PE CompanyName to Könfox Project.",
+        vp = firefox_dir / ver_rel
+        if not vp.is_file():
+            continue
+        orig_l1 = vp.read_bytes().decode("latin-1")
+        if "[Könfox] Rename PE CompanyName to Könfox Project." in orig_l1:
+            continue
+        patched_l1 = orig_l1.replace(
+            "WIN32_MODULE_COMPANYNAME=Mozilla Corporation",
+            "# [Könfox] Rename PE CompanyName to Könfox Project.\n"
+            "WIN32_MODULE_COMPANYNAME=Könfox Project",
+            1,
         )
+        if patched_l1 != orig_l1:
+            if not dry_run:
+                vp.write_bytes(patched_l1.encode("latin-1"))
+            touched.append(ver_rel)
+
+    # 30h. browser/app/splash.rc — redirect the 8 custom Firefox/Kit icon groups
+    #      (#1100..#1107) to FIREFOX_ICO so konfox.exe embeds ZERO Firefox icons.
+    _edit(
+        "browser/app/splash.rc",
+        [
+            (
+                "IDI_CUSTOM_RETRO2004 ICON CUSTOM_RETRO2004_ICO\n"
+                "IDI_CUSTOM_RETRO2017 ICON CUSTOM_RETRO2017_ICO\n"
+                "IDI_CUSTOM_PRIDE ICON CUSTOM_PRIDE_ICO\n"
+                "IDI_CUSTOM_MINIMAL_DARK ICON CUSTOM_MINIMAL_DARK_ICO\n"
+                "IDI_CUSTOM_MINIMAL_LIGHT ICON CUSTOM_MINIMAL_LIGHT_ICO\n"
+                "IDI_CUSTOM_PIXELATED ICON CUSTOM_PIXELATED_ICO\n"
+                "IDI_CUSTOM_MOMO ICON CUSTOM_MOMO_ICO\n"
+                "IDI_CUSTOM_KIT ICON CUSTOM_KIT_ICO",
+                "/* [Könfox] Keep only Könfox icon inside konfox.exe (no embedded Firefox icons). */\n"
+                "IDI_CUSTOM_RETRO2004 ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_RETRO2017 ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_PRIDE ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_MINIMAL_DARK ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_MINIMAL_LIGHT ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_PIXELATED ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_MOMO ICON FIREFOX_ICO\n"
+                "IDI_CUSTOM_KIT ICON FIREFOX_ICO",
+            ),
+        ],
+        marker="[Könfox] Keep only Könfox icon inside konfox.exe",
+    )
 
     # 30f. browser/base/content/aboutDialog.xhtml — remove hyperlinks in community blurbs
     #      and remove Licensing Information / Terms of Use / Privacy Notice in #bottomBox
