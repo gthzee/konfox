@@ -691,11 +691,11 @@ bool FutexImpl<T>::wait(T aExpected, const TimeDuration* aTimeout) {
 }
 
 template <typename T>
-void FutexImpl<T>::wake() {
+bool FutexImpl<T>::wake() {
   if (EnsureFutexApiInit() == 2) {
     sWakeSingle.load(std::memory_order_relaxed)(
         reinterpret_cast<void*>(&mValue));
-    return;
+    return false;
   }
   // Wake all waiters on the hash bucket so hash collisions never starve a
   // distinct futex word; FutexImpl::wait callers always re-check on wakeup.
@@ -703,6 +703,7 @@ void FutexImpl<T>::wake() {
   ::AcquireSRWLockExclusive(&bucket.lock);
   ::WakeAllConditionVariable(&bucket.cond);
   ::ReleaseSRWLockExclusive(&bucket.lock);
+  return false;
 }
 
 template <typename T>

@@ -474,7 +474,10 @@ class KonfoxToolchainTests(unittest.TestCase):
             # Spot-check critical outputs
             self.assertNotIn('"mincore"', (ff / "mozglue/misc/moz.build").read_text(encoding="utf-8"))
             self.assertNotIn('"runtimeobject"', (ff / "browser/app/winlauncher/moz.build").read_text(encoding="utf-8"))
-            self.assertIn("SleepConditionVariableSRW", (ff / "mozglue/misc/Futex_windows.cpp").read_text(encoding="utf-8"))
+            futex_out = (ff / "mozglue/misc/Futex_windows.cpp").read_text(encoding="utf-8")
+            self.assertIn("SleepConditionVariableSRW", futex_out)
+            self.assertIn("bool FutexImpl<T>::wake()", futex_out)
+            self.assertNotIn("void FutexImpl<T>::wake()", futex_out)
             awake_out = (ff / "mozglue/misc/AwakeTimeStamp.cpp").read_text(encoding="utf-8")
             self.assertIn("QueryUnbiasedInterruptTime(&interrupt_time)", awake_out)
             self.assertIn('"QueryUnbiasedInterruptTimePrecise"', awake_out)
