@@ -8,4 +8,4 @@
 -brand-full-name = Könfox Nightly
 -brand-product-name = Könfox
 -vendor-short-name = Könfox Project
-trademarkInfo = Könfox Nightly is an independent Windows 7 build based on Mozilla Firefox Nightly source code.
+trademarkInfo = Könfox Nightly is an independent Windows 7 build based on Mozilla Firefox Nightly source code and is not affiliated with Mozilla.

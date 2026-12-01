@@ -28,6 +28,7 @@ Strategy ("Könfox way"):
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import struct
 import subprocess
@@ -279,6 +280,55 @@ def apply_installer_packaging_icons(firefox_dir: Path, overlay_dir: Path) -> Non
                 print(f"[konfox-branding] WARNING: failed to patch {sfx_rel}: {exc}")
 
 
+_KIT_SVG_NAME_RE = re.compile(r"(?:^|[-_])kit(?:[-_.]|$)", re.IGNORECASE)
+_EXTRA_MASCOT_SVGS = (
+    "browser/themes/shared/addons/extensions-panel-empty-onboarding.svg",
+    "browser/themes/shared/addons/extensions-panel-empty.svg",
+)
+
+
+def replace_mascot_kit_everywhere(firefox_dir: Path, overlay_dir: Path) -> list[str]:
+    """
+    Replace Mozilla's "Kit" mascot illustrations everywhere across `browser/` and
+    `toolkit/` (AppMenu Sync promo, about:addons recommendations/extensions/themes,
+    unified extensions empty state, default browser, restart required, sidebar,
+    profiles, onboarding, etc.) with our Könfox logo SVG.
+    """
+    logo_svg = overlay_dir / "content" / "about-logo.svg"
+    if not logo_svg.is_file():
+        return []
+
+    logo_bytes = logo_svg.read_bytes()
+    replaced: list[str] = []
+    seen: set[Path] = set()
+
+    for root_name in ("browser", "toolkit"):
+        root_dir = firefox_dir / root_name
+        if not root_dir.is_dir():
+            continue
+        for svg_path in sorted(root_dir.rglob("*.svg")):
+            if not svg_path.is_file():
+                continue
+            rel = svg_path.relative_to(firefox_dir).as_posix()
+            # Never touch test fixtures or our own branding directory
+            if "/tests/" in f"/{rel}" or "/test/" in f"/{rel}" or rel.startswith("browser/branding/"):
+                continue
+            if _KIT_SVG_NAME_RE.search(svg_path.name):
+                svg_path.write_bytes(logo_bytes)
+                seen.add(svg_path)
+                replaced.append(rel)
+
+    for rel in _EXTRA_MASCOT_SVGS:
+        p = firefox_dir / rel
+        if p.is_file() and p not in seen:
+            p.write_bytes(logo_bytes)
+            replaced.append(rel)
+
+    if replaced:
+        print(f"[konfox-branding] Replaced {len(replaced)} Mozilla Kit mascot SVG(s) with Könfox logo.")
+    return replaced
+
+
 def apply_branding(firefox_dir: Path, overlay_dir: Path, rasterize: bool = True) -> Path:
     nightly_dir = firefox_dir / "browser" / "branding" / "nightly"
     target_dir = firefox_dir / "browser" / "branding" / "konfox"
@@ -310,6 +360,7 @@ def apply_branding(firefox_dir: Path, overlay_dir: Path, rasterize: bool = True)
         maybe_rasterize_icons(target_dir, set(copied))
 
     apply_installer_packaging_icons(firefox_dir, overlay_dir)
+    replace_mascot_kit_everywhere(firefox_dir, overlay_dir)
 
     print(f"[konfox-branding] Created {target_dir} with {len(copied)} overlay file(s):")
     for rel in copied:

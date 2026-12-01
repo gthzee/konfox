@@ -1741,6 +1741,101 @@ class KonfoxToolchainTests(unittest.TestCase):
             # Pass 2: 100% idempotent
             self.assertEqual(apply_win7_patches.patch_konfox_settings_and_ui_cleanup(ff, False), [])
 
+    def test_run17_company_about_dialog_and_mascot_kit_everywhere(self) -> None:
+        brand_dir = ROOT / "branding" / "konfox"
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            files = {
+                "browser/installer/windows/nsis/shared.nsh": (
+                    '    ${WriteRegStr2} $RegHive "$0" "Publisher" "Mozilla" 0\n'
+                ),
+                "browser/locales/en-US/installer/custom.ftl": (
+                    "un-survey-checkbox-label = Tell Mozilla why you uninstalled { $BrandShortName }\n"
+                ),
+                "browser/installer/windows/nsis/uninstaller.nsi": (
+                    '!define URLUninstallSurvey "https://qsurvey.mozilla.com/s3/FF-Desktop-Post-Uninstall?channel=${UpdateChannel}&version=${AppVersion}&osversion="\n'
+                ),
+                "browser/installer/windows/nsis/maintenanceservice_installer.nsi": (
+                    '!define CompanyName "Mozilla Corporation"\n'
+                ),
+                "browser/app/module.ver": "WIN32_MODULE_COMPANYNAME=Mozilla Corporation\n",
+                "browser/app/pbproxy/module.ver": "WIN32_MODULE_COMPANYNAME=Mozilla Corporation\n",
+                "browser/base/content/aboutDialog.xhtml": (
+                    '            <description class="text-blurb" id="communityExperimentalDesc" data-l10n-id="community-exp">\n'
+                    '              <label is="text-link" href="https://www.mozilla.org/" data-l10n-name="community-exp-mozillaLink"/>\n'
+                    '              <label is="text-link" href="about:credits" data-l10n-name="community-exp-creditsLink"/>\n'
+                    "            </description>\n"
+                    '          <description class="text-blurb" id="communityDesc" data-l10n-id="community-2">\n'
+                    '            <label is="text-link" href="https://www.mozilla.org/" data-l10n-name="community-mozillaLink"/>\n'
+                    '            <label is="text-link" href="about:credits" data-l10n-name="community-creditsLink"/>\n'
+                    "          </description>\n"
+                    '    <vbox id="bottomBox">\n'
+                    '      <hbox pack="center">\n'
+                    '        <label is="text-link" class="bottom-link" useoriginprincipal="true" href="about:license" data-l10n-id="bottomLinks-license"/>\n'
+                    '        <label is="text-link" class="bottom-link" href="https://www.mozilla.org/about/legal/terms/firefox/" data-l10n-id="bottom-links-terms"/>\n'
+                    '        <label is="text-link" class="bottom-link" href="https://www.mozilla.org/privacy/firefox/" data-l10n-id="bottom-links-privacy"/>\n'
+                    "      </hbox>\n"
+                    '      <description id="trademark" data-l10n-id="trademarkInfo"></description>\n'
+                    "    </vbox>\n"
+                ),
+                "browser/locales/en-US/browser/aboutDialog.ftl": (
+                    "warningDesc-version = { -brand-short-name } is experimental and may be unstable.\n"
+                    'community-exp = <label data-l10n-name="community-exp-mozillaLink">{ -vendor-short-name }</label> is a <label data-l10n-name="community-exp-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.\n'
+                    'community-2 = { -brand-short-name } is designed by <label data-l10n-name="community-mozillaLink">{ -vendor-short-name }</label>, a <label data-l10n-name="community-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.\n'
+                    'helpus = Want to help? <label data-l10n-name="helpus-donateLink">Make a donation</label> or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>\n'
+                    'helpus-referrals2 = Want to help? <label data-l10n-name="helpus-donateLink">Make a donation</label>, <label data-l10n-name="helpus-shareFirefoxLink">share { -brand-product-name }</label>, or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>\n'
+                ),
+            }
+            for rel, content in files.items():
+                p = ff / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            # Seed representative Kit mascot SVGs + non-kit SVG
+            mascot_svgs = [
+                "browser/base/content/kit-signed-out.svg",
+                "toolkit/themes/shared/extensions/kit-addons.svg",
+                "toolkit/themes/shared/extensions/kit-themes.svg",
+                "toolkit/themes/shared/illustrations/kit-happy.svg",
+                "browser/themes/shared/sidebar/kit-tabs-devices.svg",
+                "browser/themes/shared/addons/extensions-panel-empty-onboarding.svg",
+                "browser/themes/shared/addons/extensions-panel-empty.svg",
+            ]
+            for rel in mascot_svgs:
+                p = ff / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("<svg>KIT</svg>", encoding="utf-8")
+            wk = ff / "browser/themes/shared/webkit-keep.svg"
+            wk.parent.mkdir(parents=True, exist_ok=True)
+            wk.write_text("<svg>KEEP</svg>", encoding="utf-8")
+
+            touched = apply_win7_patches.patch_konfox_company_and_about_dialog(ff, False)
+            self.assertEqual(len(touched), 8)
+            self.assertIn('"Publisher" "${CompanyName}" 0', (ff / "browser/installer/windows/nsis/shared.nsh").read_text())
+            self.assertIn("Tell Könfox Project why you uninstalled", (ff / "browser/locales/en-US/installer/custom.ftl").read_text())
+            self.assertIn("WIN32_MODULE_COMPANYNAME=Könfox Project", (ff / "browser/app/module.ver").read_text())
+            self.assertIn("WIN32_MODULE_COMPANYNAME=Könfox Project", (ff / "browser/app/pbproxy/module.ver").read_text())
+            adx = (ff / "browser/base/content/aboutDialog.xhtml").read_text()
+            self.assertNotIn("community-exp-mozillaLink", adx)
+            self.assertNotIn("community-creditsLink", adx)
+            self.assertNotIn("bottomLinks-license", adx)
+            self.assertNotIn("bottom-links-terms", adx)
+            self.assertNotIn("bottom-links-privacy", adx)
+            adftl = (ff / "browser/locales/en-US/browser/aboutDialog.ftl").read_text()
+            self.assertIn("Want to help Mozilla to continue their work?", adftl)
+            self.assertIn("independent and experimental Windows 7 build", adftl)
+            self.assertIn("independent project working independently", adftl)
+            self.assertNotIn("community-exp-mozillaLink", adftl)
+            self.assertEqual(apply_win7_patches.patch_konfox_company_and_about_dialog(ff, False), [])
+
+            # Mascot Kit replacement everywhere
+            replaced = apply_branding.replace_mascot_kit_everywhere(ff, brand_dir)
+            self.assertEqual(set(replaced), set(mascot_svgs))
+            logo_bytes = (brand_dir / "content/about-logo.svg").read_bytes()
+            for rel in mascot_svgs:
+                self.assertEqual((ff / rel).read_bytes(), logo_bytes)
+            self.assertEqual(wk.read_text(), "<svg>KEEP</svg>")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

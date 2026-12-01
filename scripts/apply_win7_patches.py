@@ -5279,6 +5279,181 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
     return touched
 
 
+def patch_konfox_company_and_about_dialog(firefox_dir: Path, dry_run: bool) -> list[str]:
+    """
+    Step 30: Rename Company/Publisher from "Mozilla" to "Könfox Project" across
+    installer/uninstaller/PE metadata, and clean up "About Könfox Nightly":
+      30a. browser/installer/windows/nsis/shared.nsh:
+           Write Publisher = "${CompanyName}" ("Könfox Project") instead of "Mozilla"
+           so Windows Programs & Features / Uninstall shows "Könfox Project".
+      30b. browser/locales/en-US/installer/custom.ftl:
+           Replace "Tell Mozilla why you uninstalled" with "Tell Könfox Project why you uninstalled".
+      30c. browser/installer/windows/nsis/uninstaller.nsi:
+           Point URLUninstallSurvey to https://github.com/gthzee/konfox/releases.
+      30d. browser/installer/windows/nsis/maintenanceservice_installer.nsi:
+           Rename CompanyName from "Mozilla Corporation" to "Könfox Project".
+      30e. browser/app/module.ver & browser/app/pbproxy/module.ver:
+           Rename WIN32_MODULE_COMPANYNAME from "Mozilla Corporation" to "Könfox Project".
+      30f. browser/base/content/aboutDialog.xhtml:
+           - Remove hyperlinks inside #communityExperimentalDesc and #communityDesc.
+           - Remove Licensing Information, Terms of Use, and Privacy Notice from #bottomBox.
+      30g. browser/locales/en-US/browser/aboutDialog.ftl:
+           - Rephrase warningDesc-version / community-exp / community-2 to clearly describe
+             Könfox Nightly & Könfox Project as an independent Windows 7 build with zero hyperlinks.
+           - Rephrase helpus / helpus-referrals2 to "Want to help Mozilla to continue their work?"
+             to clearly separate Mozilla donations/contributions from Könfox Project.
+    """
+    touched: list[str] = []
+
+    def _edit(rel_path: str, replacements: list[tuple[str, str]], marker: str) -> None:
+        p = firefox_dir / rel_path
+        if not p.is_file():
+            return
+        orig = p.read_text(encoding="utf-8", errors="replace")
+        if marker in orig:
+            return
+        patched = orig
+        for old, new in replacements:
+            if old in patched:
+                patched = patched.replace(old, new, 1)
+        if patched != orig:
+            if not dry_run:
+                p.write_text(patched, encoding="utf-8")
+            touched.append(rel_path)
+
+    # 30a. Windows Uninstall registry Publisher ("Mozilla" -> "${CompanyName}" = "Könfox Project")
+    _edit(
+        "browser/installer/windows/nsis/shared.nsh",
+        [
+            (
+                '${WriteRegStr2} $RegHive "$0" "Publisher" "Mozilla" 0',
+                '; [Könfox] Use CompanyName ("Könfox Project") as Windows Uninstall Publisher.\n'
+                '    ${WriteRegStr2} $RegHive "$0" "Publisher" "${CompanyName}" 0',
+            ),
+        ],
+        marker='[Könfox] Use CompanyName ("Könfox Project") as Windows Uninstall Publisher.',
+    )
+
+    # 30b. Uninstaller survey checkbox label
+    _edit(
+        "browser/locales/en-US/installer/custom.ftl",
+        [
+            (
+                "un-survey-checkbox-label = Tell Mozilla why you uninstalled { $BrandShortName }",
+                "# [Könfox] Replace Mozilla company name in uninstaller.\n"
+                "un-survey-checkbox-label = Tell Könfox Project why you uninstalled { $BrandShortName }",
+            ),
+        ],
+        marker="[Könfox] Replace Mozilla company name in uninstaller.",
+    )
+
+    # 30c. Uninstaller survey URL
+    _edit(
+        "browser/installer/windows/nsis/uninstaller.nsi",
+        [
+            (
+                '!define URLUninstallSurvey "https://qsurvey.mozilla.com/s3/FF-Desktop-Post-Uninstall?channel=${UpdateChannel}&version=${AppVersion}&osversion="',
+                '; [Könfox] Replace Mozilla uninstall survey URL.\n'
+                '!define URLUninstallSurvey "https://github.com/gthzee/konfox/releases?channel=${UpdateChannel}&version=${AppVersion}&osversion="',
+            ),
+        ],
+        marker="[Könfox] Replace Mozilla uninstall survey URL.",
+    )
+
+    # 30d. Maintenance service installer CompanyName
+    _edit(
+        "browser/installer/windows/nsis/maintenanceservice_installer.nsi",
+        [
+            (
+                '!define CompanyName "Mozilla Corporation"',
+                '; [Könfox] Rename CompanyName to Könfox Project.\n'
+                '!define CompanyName "Könfox Project"',
+            ),
+        ],
+        marker="[Könfox] Rename CompanyName to Könfox Project.",
+    )
+
+    # 30e. PE VersionInfo CompanyName for konfox.exe & private_browsing.exe
+    for ver_rel in ("browser/app/module.ver", "browser/app/pbproxy/module.ver"):
+        _edit(
+            ver_rel,
+            [
+                (
+                    "WIN32_MODULE_COMPANYNAME=Mozilla Corporation",
+                    "# [Könfox] Rename PE CompanyName to Könfox Project.\n"
+                    "WIN32_MODULE_COMPANYNAME=Könfox Project",
+                ),
+            ],
+            marker="[Könfox] Rename PE CompanyName to Könfox Project.",
+        )
+
+    # 30f. browser/base/content/aboutDialog.xhtml — remove hyperlinks in community blurbs
+    #      and remove Licensing Information / Terms of Use / Privacy Notice in #bottomBox
+    ad_xhtml = firefox_dir / "browser/base/content/aboutDialog.xhtml"
+    if ad_xhtml.is_file():
+        orig = ad_xhtml.read_text(encoding="utf-8", errors="replace")
+        if "[Könfox] Cleaned About dialog links" not in orig:
+            patched = orig
+            patched = re.sub(
+                r'<description class="text-blurb" id="communityExperimentalDesc" data-l10n-id="community-exp">.*?</description>',
+                '<!-- [Könfox] Cleaned About dialog links -->\n'
+                '            <description class="text-blurb" id="communityExperimentalDesc" data-l10n-id="community-exp"></description>',
+                patched,
+                count=1,
+                flags=re.DOTALL,
+            )
+            patched = re.sub(
+                r'<description class="text-blurb" id="communityDesc" data-l10n-id="community-2">.*?</description>',
+                '<description class="text-blurb" id="communityDesc" data-l10n-id="community-2"></description>',
+                patched,
+                count=1,
+                flags=re.DOTALL,
+            )
+            patched = re.sub(
+                r'\s*<hbox pack="center">\s*<label[^>]*data-l10n-id="bottomLinks-license"[^>]*/>\s*<label[^>]*data-l10n-id="bottom-links-terms"[^>]*/>\s*<label[^>]*data-l10n-id="bottom-links-privacy"[^>]*/>\s*</hbox>',
+                "\n      <!-- [Könfox] Removed Licensing Information, Terms of Use, and Privacy Notice links -->",
+                patched,
+                count=1,
+                flags=re.DOTALL,
+            )
+            if patched != orig:
+                if not dry_run:
+                    ad_xhtml.write_text(patched, encoding="utf-8")
+                touched.append("browser/base/content/aboutDialog.xhtml")
+
+    # 30g. browser/locales/en-US/browser/aboutDialog.ftl — Könfox-focused copy, no community hyperlinks,
+    #      and clearly separated Mozilla contribution copy
+    _edit(
+        "browser/locales/en-US/browser/aboutDialog.ftl",
+        [
+            (
+                "warningDesc-version = { -brand-short-name } is experimental and may be unstable.",
+                "# [Könfox] Focus About dialog on Könfox Nightly and distinguish Mozilla.\n"
+                "warningDesc-version = { -brand-short-name } is an independent and experimental Windows 7 build based on Mozilla Firefox Nightly source code, and may be unstable.",
+            ),
+            (
+                'community-exp = <label data-l10n-name="community-exp-mozillaLink">{ -vendor-short-name }</label> is a <label data-l10n-name="community-exp-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.',
+                "community-exp = { -vendor-short-name } is an independent project working independently to keep the web open, public, and accessible to all.",
+            ),
+            (
+                'community-2 = { -brand-short-name } is designed by <label data-l10n-name="community-mozillaLink">{ -vendor-short-name }</label>, a <label data-l10n-name="community-creditsLink">global community</label> working together to keep the Web open, public and accessible to all.',
+                "community-2 = { -brand-short-name } is an independent and experimental Windows 7 build based on Mozilla Firefox Nightly source code, and may be unstable. { -vendor-short-name } is an independent project working independently to keep the web open, public, and accessible to all.",
+            ),
+            (
+                'helpus = Want to help? <label data-l10n-name="helpus-donateLink">Make a donation</label> or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>',
+                'helpus = Want to help Mozilla to continue their work? <label data-l10n-name="helpus-donateLink">Make a donation</label> or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>',
+            ),
+            (
+                'helpus-referrals2 = Want to help? <label data-l10n-name="helpus-donateLink">Make a donation</label>, <label data-l10n-name="helpus-shareFirefoxLink">share { -brand-product-name }</label>, or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>',
+                'helpus-referrals2 = Want to help Mozilla to continue their work? <label data-l10n-name="helpus-donateLink">Make a donation</label>, <label data-l10n-name="helpus-shareFirefoxLink">share { -brand-product-name }</label>, or <label data-l10n-name="helpus-getInvolvedLink">get involved!</label>',
+            ),
+        ],
+        marker="[Könfox] Focus About dialog on Könfox Nightly and distinguish Mozilla.",
+    )
+
+    return touched
+
+
 def patch_bootstrapped_windows_rs(windows_rs_dir: Path, dry_run: bool) -> list[str]:
     """
     Belt-and-suspenders patch for Mozilla's bootstrapped `~/.mozbuild/windows-rs`
@@ -5374,6 +5549,7 @@ def main() -> int:
         ("Remove all AI / ML / GenAI features & AI Controls UI", lambda: patch_remove_ai_features(args.firefox_dir, args.dry_run)),
         ("Own AppData\\Konfox dir, Win7 launcher guard & complete telemetry removal", lambda: patch_konfox_profile_launcher_and_telemetry(args.firefox_dir, args.dry_run)),
         ("Settings & UI cleanup (remove sponsors/support/newsletter/data-collection/more-from-project, Könfox default-browser & icon picker)", lambda: patch_konfox_settings_and_ui_cleanup(args.firefox_dir, args.dry_run)),
+        ("Company/Publisher -> Könfox Project & About Könfox Nightly copy/links cleanup", lambda: patch_konfox_company_and_about_dialog(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()
