@@ -2728,6 +2728,93 @@ def patch_chromium_sandbox_runtime_win7(firefox_dir: Path, dry_run: bool) -> lis
                 ),
                 1,
             )
+        # Bug 1889169 (Part 7): RemoveMFCDMTempStores runs at startup on the GMP
+        # thread and calls GetMFCDMAppContainerTempDir, which directly called
+        # Win8+ userenv.dll APIs (DeriveAppContainerSidFromAppContainerName and
+        # GetAppContainerFolderPath) via delay-load -> fatal 0xC06D007F crash on
+        # Windows 7 SP1 right after launch. Resolve both dynamically.
+        if (
+            "DeriveAppContainerSidFn" not in patched
+            and "::DeriveAppContainerSidFromAppContainerName(" in patched
+        ):
+            old_mfcdm_tmp = (
+                "bool SandboxBroker::GetMFCDMAppContainerTempDir(nsAString& aPath) {\n"
+                "  const nsString& suffix = GetUniquePackageSuffix();\n"
+                "  if (suffix.IsEmpty()) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  nsAutoString packageName(kMFCDMPackagePrefix + suffix);\n"
+                "  UniqueSidPtr sid;\n"
+                "  if (FAILED(::DeriveAppContainerSidFromAppContainerName(\n"
+                "          packageName.get(), getter_Transfers(sid)))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  std::unique_ptr<wchar_t, LocalFreeDeleter> sidString;\n"
+                "  if (!::ConvertSidToStringSidW(sid.get(), getter_Transfers(sidString))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  // Fails if no MediaFoundation CDM process of this installation ever ran.\n"
+                "  std::unique_ptr<wchar_t, CoTaskMemFreeDeleter> folder;\n"
+                "  if (FAILED(::GetAppContainerFolderPath(sidString.get(),\n"
+                "                                         getter_Transfers(folder)))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  aPath.Assign(folder.get());\n"
+                '  aPath.AppendLiteral(u"\\\\Temp");\n'
+                "  return true;\n"
+                "}"
+            )
+            new_mfcdm_tmp = (
+                "bool SandboxBroker::GetMFCDMAppContainerTempDir(nsAString& aPath) {\n"
+                "  // [Könfox Win7] DeriveAppContainerSidFromAppContainerName and\n"
+                "  // GetAppContainerFolderPath (userenv.dll) require Windows 8+ (NT 6.2+).\n"
+                "  // Resolve dynamically so Win7 SP1 never triggers a fatal delay-load\n"
+                "  // 0xC06D007F (ERROR_PROC_NOT_FOUND) crash during startup GMP cleanup.\n"
+                "  using DeriveAppContainerSidFn = HRESULT(WINAPI*)(PCWSTR, PSID*);\n"
+                "  using GetAppContainerFolderPathFn = HRESULT(WINAPI*)(PCWSTR, PWSTR*);\n"
+                "  static const auto sFns = []() {\n"
+                "    struct Fns {\n"
+                "      DeriveAppContainerSidFn derive = nullptr;\n"
+                "      GetAppContainerFolderPathFn folder = nullptr;\n"
+                "    } fns;\n"
+                '    HMODULE mod = ::LoadLibraryW(L"userenv.dll");\n'
+                "    if (mod) {\n"
+                "      fns.derive = reinterpret_cast<DeriveAppContainerSidFn>(\n"
+                "          reinterpret_cast<void*>(::GetProcAddress(\n"
+                '              mod, "DeriveAppContainerSidFromAppContainerName")));\n'
+                "      fns.folder = reinterpret_cast<GetAppContainerFolderPathFn>(\n"
+                "          reinterpret_cast<void*>(\n"
+                '              ::GetProcAddress(mod, "GetAppContainerFolderPath")));\n'
+                "    }\n"
+                "    return fns;\n"
+                "  }();\n"
+                "  if (!sFns.derive || !sFns.folder) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  const nsString& suffix = GetUniquePackageSuffix();\n"
+                "  if (suffix.IsEmpty()) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  nsAutoString packageName(kMFCDMPackagePrefix + suffix);\n"
+                "  UniqueSidPtr sid;\n"
+                "  if (FAILED(sFns.derive(packageName.get(), getter_Transfers(sid)))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  std::unique_ptr<wchar_t, LocalFreeDeleter> sidString;\n"
+                "  if (!::ConvertSidToStringSidW(sid.get(), getter_Transfers(sidString))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  // Fails if no MediaFoundation CDM process of this installation ever ran.\n"
+                "  std::unique_ptr<wchar_t, CoTaskMemFreeDeleter> folder;\n"
+                "  if (FAILED(sFns.folder(sidString.get(), getter_Transfers(folder)))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  aPath.Assign(folder.get());\n"
+                '  aPath.AppendLiteral(u"\\\\Temp");\n'
+                "  return true;\n"
+                "}"
+            )
+            patched = patched.replace(old_mfcdm_tmp, new_mfcdm_tmp, 1)
         if patched != orig:
             if not dry_run:
                 sb_cpp.write_text(patched, encoding="utf-8")
@@ -5506,8 +5593,8 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
       31d. browser/components/tabbrowser/content/tab-hover-preview.mjs,
            browser/themes/shared/tabbrowser/tab-hover-preview.css, and
            browser/components/tabbrowser/Tabbrowser.sys.mjs: show ONLY the tab
-           PID (e.g. "pid: 1234") when hovering a tab (no title, URL, [A],
-           thumbnail, container badge, or Add Note button).
+           URL and PID (e.g. "example.com" + "pid: 1234") when hovering a tab
+           (no title, [A], thumbnail, container badge, or Add Note button).
     """
     touched: list[str] = []
 
@@ -5584,7 +5671,7 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
         marker="[Könfox] Size Könfox logo cleanly above Tidy up your tabs.",
     )
 
-    # 31d. Tab hover preview: show literally ONLY PID (no title, URL, [A], thumbnail, container, or Add Note)
+    # 31d. Tab hover preview: show ONLY URL and PID (no title, [A], thumbnail, container, or Add Note)
     _edit(
         "browser/components/tabbrowser/content/tab-hover-preview.mjs",
         [
@@ -5592,7 +5679,7 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "  #maybeRequestThumbnail() {\n"
                 "    let tab = this.#tab;",
                 "  #maybeRequestThumbnail() {\n"
-                "    // [Könfox] PID-only tab hover: skip thumbnail capture.\n"
+                "    // [Könfox] URL+PID-only tab hover: skip thumbnail capture.\n"
                 "    return;\n"
                 "    let tab = this.#tab;",
             ),
@@ -5654,9 +5741,10 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "    } else {\n"
                 "      this.#addNoteButton.remove();\n"
                 "    }",
-                "    // [Könfox] PID-only tab hover: display only the process ID.\n"
+                "    // [Könfox] URL+PID-only tab hover: display only the URL and process ID.\n"
                 '    this.panelElement.querySelector(".tab-preview-title").textContent = "";\n'
-                '    this.panelElement.querySelector(".tab-preview-uri").textContent = "";\n'
+                '    this.panelElement.querySelector(".tab-preview-uri").textContent =\n'
+                "      this.#displayURI;\n"
                 '    const containerInd = this.panelElement.querySelector(".tab-preview-container-indicator");\n'
                 "    if (containerInd) {\n"
                 "      containerInd.hidden = true;\n"
@@ -5668,20 +5756,21 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "    this.#thumbnailElement = null;",
             ),
         ],
-        marker="[Könfox] PID-only tab hover:",
+        marker="[Könfox] URL+PID-only tab hover:",
     )
 
-    # 31e. Compact PID-only styling for #tab-preview-panel
+    # 31e. Compact URL+PID-only styling for #tab-preview-panel
     _edit(
         "browser/themes/shared/tabbrowser/tab-hover-preview.css",
         [
             (
                 "#tab-preview-panel {\n"
                 "  --panel-width: 280px;",
-                "/* [Könfox] Compact PID-only tab hover panel. */\n"
+                "/* [Könfox] Compact URL+PID-only tab hover panel. */\n"
                 "#tab-preview-panel {\n"
                 "  --panel-width: auto;\n"
-                "  min-width: 0;",
+                "  min-width: 0;\n"
+                "  max-width: 280px;",
             ),
             (
                 ".tab-preview-pid-activeness {\n"
@@ -5690,7 +5779,6 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "  justify-content: space-between;\n"
                 "}",
                 ".tab-preview-title,\n"
-                ".tab-preview-uri,\n"
                 ".tab-preview-container-indicator,\n"
                 ".tab-preview-activeness,\n"
                 ".tab-preview-thumbnail-container,\n"
@@ -5698,16 +5786,16 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "  display: none !important;\n"
                 "}\n\n"
                 ".tab-preview-pid-activeness {\n"
-                "  color: inherit;\n"
+                "  color: var(--text-color-deemphasized);\n"
                 "  display: flex;\n"
                 "  white-space: nowrap;\n"
                 "}",
             ),
         ],
-        marker="[Könfox] Compact PID-only tab hover panel.",
+        marker="[Könfox] Compact URL+PID-only tab hover panel.",
     )
 
-    # 31f. Fallback native tab tooltip (when hoverPreview is disabled): PID only
+    # 31f. Fallback native tab tooltip (when hoverPreview is disabled): URL + PID only
     _edit(
         "browser/components/tabbrowser/Tabbrowser.sys.mjs",
         [
@@ -5720,13 +5808,13 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "      );\n"
                 "    }",
                 "  getTabTooltip(tab, includeLabel = true) {\n"
-                "    // [Könfox] PID-only tab tooltip when hovering tabs.\n"
+                "    // [Könfox] URL+PID-only tab tooltip when hovering tabs.\n"
+                "    const uriSpec = tab?.linkedBrowser?.currentURI?.spec || \"\";\n"
                 "    const pids = this.getTabPids(tab);\n"
-                "    if (pids.length) {\n"
-                '      let pidLabel = pids.length > 1 ? "pids" : "pid";\n'
-                '      return `${pidLabel}: ${pids.join(", ")}`;\n'
-                "    }\n"
-                "    return `pid: ${Services.appinfo.processID}`;\n"
+                "    const pidText = pids.length\n"
+                '      ? `${pids.length > 1 ? "pids" : "pid"}: ${pids.join(", ")}`\n'
+                "      : `pid: ${Services.appinfo.processID}`;\n"
+                "    return uriSpec ? `${uriSpec}\\n${pidText}` : pidText;\n"
                 "    let labelArray = [];\n"
                 "    if (includeLabel) {\n"
                 "      labelArray.push(\n"
@@ -5735,7 +5823,7 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 "    }",
             ),
         ],
-        marker="[Könfox] PID-only tab tooltip when hovering tabs.",
+        marker="[Könfox] URL+PID-only tab tooltip when hovering tabs.",
     )
 
     return touched

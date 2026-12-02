@@ -178,6 +178,16 @@ FORBIDDEN_APIS_WIN7: dict[str, dict[str, str]] = {
     },
 }
 
+# Win8+/10+ delay-loaded APIs that are KNOWN to be called on Windows 7 startup
+# without OS version guards (causing unhandled 0xC06D007F delay-load crashes).
+# These are ALWAYS audited even without --include-delayload.
+FORBIDDEN_DELAYLOAD_APIS_WIN7: dict[str, dict[str, str]] = {
+    "userenv.dll": {
+        "DeriveAppContainerSidFromAppContainerName": "Win8+ AppContainer API called on startup via Bug 1889169 (must be GetProcAddress)",
+        "GetAppContainerFolderPath": "Win8+ AppContainer API called on startup via Bug 1889169 (must be GetProcAddress)",
+    },
+}
+
 WIN7_SUPPORTED_OS_GUID = b"{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"
 
 
@@ -304,7 +314,7 @@ def parse_pe_imports(
 
 
 def audit_pe_file(pe_path: Path, include_delayload: bool = False) -> list[str]:
-    static_imports, delay_imports = parse_pe_imports(pe_path, include_delayload)
+    static_imports, delay_imports = parse_pe_imports(pe_path, include_delayload=True)
     findings: list[str] = []
 
     def check_table(table: list[tuple[str, list[str]]], kind: str) -> None:
@@ -338,6 +348,14 @@ def audit_pe_file(pe_path: Path, include_delayload: bool = False) -> list[str]:
     check_table(static_imports, "STATIC")
     if include_delayload:
         check_table(delay_imports, "DELAY")
+    else:
+        for dll, funcs in delay_imports:
+            bad_delay = FORBIDDEN_DELAYLOAD_APIS_WIN7.get(dll.lower(), {})
+            for fn in funcs:
+                if fn in bad_delay:
+                    findings.append(
+                        f"[DELAY] {pe_path.name}: delay-imports unguarded `{dll}!{fn}` ({bad_delay[fn]})"
+                    )
 
     # Main browser launcher executable MUST embed a Win32 RT_MANIFEST declaring
     # Windows 7 compatibility ({35138b9a-5d96-4fbd-8e2d-a2440225f93a}) and the

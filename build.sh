@@ -352,7 +352,9 @@ stage_package() {
     find "${OBJDIR}/dist" -maxdepth 4 \
         \( -name "*.en-US.win64.zip" -o -name "*.installer.exe" \) \
         -exec cp -v {} "$OUT_DIR/" \;
-    (cd "$OUT_DIR" && sha256sum *.zip *.exe 2>/dev/null > SHA256SUMS.txt || true)
+    if [[ -f "${ROOT_DIR}/changes.txt" ]]; then
+        cp -v "${ROOT_DIR}/changes.txt" "${OUT_DIR}/changes.txt"
+    fi
     log "Packaged artifacts copied to: ${OUT_DIR}"
     ls -lh "$OUT_DIR"
 }

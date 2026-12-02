@@ -1998,13 +1998,16 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn('style="display: none;"', (ff / "browser/base/content/appmenu-viewcache.inc.xhtml").read_text())
             self.assertIn(".tab-groups-list-empty-state-image", (ff / "browser/themes/shared/tabbrowser/tab-groups-list.css").read_text())
             thp = (ff / "browser/components/tabbrowser/content/tab-hover-preview.mjs").read_text()
-            self.assertIn("PID-only tab hover", thp)
+            self.assertIn("URL+PID-only tab hover", thp)
+            self.assertIn("this.#displayURI;", thp)
             self.assertIn("Services.appinfo.processID", thp)
             thp_css = (ff / "browser/themes/shared/tabbrowser/tab-hover-preview.css").read_text()
             self.assertIn("--panel-width: auto;", thp_css)
             self.assertIn(".tab-preview-title,", thp_css)
+            self.assertNotIn(".tab-preview-uri,", thp_css)
             tb = (ff / "browser/components/tabbrowser/Tabbrowser.sys.mjs").read_text()
-            self.assertIn("PID-only tab tooltip", tb)
+            self.assertIn("URL+PID-only tab tooltip", tb)
+            self.assertIn("uriSpec", tb)
             # Idempotent
             self.assertEqual(apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False), [])
 
@@ -2021,6 +2024,66 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn('pref("general.useragent.compatMode.firefox", true);', bjs)
             self.assertIn('pref("network.http.http3.enable", false);', bjs)
             self.assertIn('pref("browser.tabs.hoverPreview.showThumbnails", false);', bjs)
+
+    def test_win7_mfcdm_delayload_and_release_assets(self) -> None:
+        """Verify Bug 1889169 Win8+ userenv.dll fix, delay-load PE audit, and 3-file release assets."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            sb = ff / "security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp"
+            sb.parent.mkdir(parents=True, exist_ok=True)
+            sb.write_text(
+                "bool SandboxBroker::GetMFCDMAppContainerTempDir(nsAString& aPath) {\n"
+                "  const nsString& suffix = GetUniquePackageSuffix();\n"
+                "  if (suffix.IsEmpty()) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  nsAutoString packageName(kMFCDMPackagePrefix + suffix);\n"
+                "  UniqueSidPtr sid;\n"
+                "  if (FAILED(::DeriveAppContainerSidFromAppContainerName(\n"
+                "          packageName.get(), getter_Transfers(sid)))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  std::unique_ptr<wchar_t, LocalFreeDeleter> sidString;\n"
+                "  if (!::ConvertSidToStringSidW(sid.get(), getter_Transfers(sidString))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  // Fails if no MediaFoundation CDM process of this installation ever ran.\n"
+                "  std::unique_ptr<wchar_t, CoTaskMemFreeDeleter> folder;\n"
+                "  if (FAILED(::GetAppContainerFolderPath(sidString.get(),\n"
+                "                                         getter_Transfers(folder)))) {\n"
+                "    return false;\n"
+                "  }\n"
+                "  aPath.Assign(folder.get());\n"
+                '  aPath.AppendLiteral(u"\\\\Temp");\n'
+                "  return true;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            touched = apply_win7_patches.patch_chromium_sandbox_runtime_win7(ff, False)
+            self.assertIn("security/sandbox/win/src/sandboxbroker/sandboxBroker.cpp", touched)
+            patched = sb.read_text(encoding="utf-8")
+            self.assertNotIn("::DeriveAppContainerSidFromAppContainerName(", patched)
+            self.assertNotIn("::GetAppContainerFolderPath(", patched)
+            self.assertIn("DeriveAppContainerSidFn", patched)
+            self.assertIn("GetAppContainerFolderPathFn", patched)
+            self.assertEqual(apply_win7_patches.patch_chromium_sandbox_runtime_win7(ff, False), [])
+
+        # Delay-load auditor must flag Bug 1889169 userenv.dll Win8+ symbols by default
+        self.assertIn(
+            "DeriveAppContainerSidFromAppContainerName",
+            verify_win7_pe.FORBIDDEN_DELAYLOAD_APIS_WIN7.get("userenv.dll", {}),
+        )
+        self.assertIn(
+            "GetAppContainerFolderPath",
+            verify_win7_pe.FORBIDDEN_DELAYLOAD_APIS_WIN7.get("userenv.dll", {}),
+        )
+
+        # Release workflow must publish only installer.exe, .zip, and changes.txt
+        self.assertTrue((ROOT / "changes.txt").is_file())
+        wf_text = (ROOT / ".github/workflows/build-konfox.yml").read_text(encoding="utf-8")
+        self.assertNotIn("SHA256SUMS.txt", wf_text)
+        self.assertNotIn("win7-pe-audit.txt", wf_text)
+        self.assertIn("out/changes.txt", wf_text)
 
 
 if __name__ == "__main__":
