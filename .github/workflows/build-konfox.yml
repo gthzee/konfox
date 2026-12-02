@@ -211,6 +211,8 @@ jobs:
     steps:
       - name: Checkout Könfox build toolkit
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Free runner disk space (~40+ GB)
         uses: jlumbroso/free-disk-space@main
@@ -291,22 +293,20 @@ jobs:
             --work-dir /tmp/konfox-work \
             all
 
-      - name: Prepare release changes.txt
+      - name: Generate release changes.txt from upstream Firefox & Könfox commits
         if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          mkdir -p out
-          FIREFOX_REV="$(git -C /tmp/konfox-work/firefox rev-parse --short HEAD 2>/dev/null || echo "${{ inputs.firefox_ref }}")"
-          {
-            echo "Könfox Nightly — Build #${{ github.run_number }}"
-            echo "Date (UTC): $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
-            echo "Upstream Firefox: mozilla-firefox/firefox@${FIREFOX_REV} (${{ inputs.firefox_ref }})"
-            echo "Rust toolchain (Win7-patched): ${{ needs.build-patched-rust.outputs.rust_version }}"
-            echo ""
-            if [ -f changes.txt ]; then
-              cat changes.txt
-            fi
-          } > out/changes.txt
+          python3 scripts/generate_changes.py \
+            --output out/changes.txt \
+            --firefox-dir /tmp/konfox-work/firefox \
+            --firefox-ref "${{ inputs.firefox_ref }}" \
+            --rust-version "${{ needs.build-patched-rust.outputs.rust_version }}" \
+            --build-number "${{ github.run_number }}" \
+            --repo "${{ github.repository }}"
           ls -lh out/
+          head -n 40 out/changes.txt
 
       - name: Upload Könfox Nightly Windows 7 x64 Installer, Portable ZIP & changes.txt
         if: ${{ !cancelled() }}
