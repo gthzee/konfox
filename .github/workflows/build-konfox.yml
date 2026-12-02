@@ -293,7 +293,7 @@ jobs:
             --work-dir /tmp/konfox-work \
             all
 
-      - name: Generate release changes.txt from upstream Firefox & Könfox commits
+      - name: Generate release changes.txt (Könfox-relevant upstream Firefox changes)
         if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -306,7 +306,7 @@ jobs:
             --build-number "${{ github.run_number }}" \
             --repo "${{ github.repository }}"
           ls -lh out/
-          head -n 40 out/changes.txt
+          head -n 45 out/changes.txt
 
       - name: Upload Könfox Nightly Windows 7 x64 Installer, Portable ZIP & changes.txt
         if: ${{ !cancelled() }}
