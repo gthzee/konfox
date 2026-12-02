@@ -2078,12 +2078,34 @@ class KonfoxToolchainTests(unittest.TestCase):
             verify_win7_pe.FORBIDDEN_DELAYLOAD_APIS_WIN7.get("userenv.dll", {}),
         )
 
-        # Release workflow must publish only installer.exe, .zip, and changes.txt
-        self.assertTrue((ROOT / "changes.txt").is_file())
+        # Release workflow must auto-generate out/changes.txt via generate_changes.py
+        # and publish only installer.exe, .zip, and out/changes.txt
         wf_text = (ROOT / ".github/workflows/build-konfox.yml").read_text(encoding="utf-8")
         self.assertNotIn("SHA256SUMS.txt", wf_text)
         self.assertNotIn("win7-pe-audit.txt", wf_text)
+        self.assertIn("scripts/generate_changes.py", wf_text)
         self.assertIn("out/changes.txt", wf_text)
+
+        # Verify generate_changes.py produces valid release notes offline with zero external deps
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import generate_changes
+        with tempfile.TemporaryDirectory() as tmp2:
+            fake_ff = Path(tmp2) / "firefox"
+            (fake_ff / "browser/config").mkdir(parents=True)
+            (fake_ff / "browser/config/version_display.txt").write_text("159.0a1\n", encoding="utf-8")
+            out_txt = generate_changes.generate_changes_text(
+                konfox_dir=ROOT,
+                firefox_dir=fake_ff,
+                firefox_ref="main",
+                firefox_sha="deadbeef1234567890",
+                rust_version="1.94.0",
+                build_number="25",
+                offline=True,
+            )
+            self.assertIn("Könfox Nightly — Build #25", out_txt)
+            self.assertIn("Firefox Version: 159.0a1", out_txt)
+            self.assertIn("mozilla-firefox/firefox@deadbeef12 (main)", out_txt)
+            self.assertIn("Rust (Win7-patched): 1.94.0", out_txt)
 
 
 if __name__ == "__main__":

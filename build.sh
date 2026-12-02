@@ -352,9 +352,11 @@ stage_package() {
     find "${OBJDIR}/dist" -maxdepth 4 \
         \( -name "*.en-US.win64.zip" -o -name "*.installer.exe" \) \
         -exec cp -v {} "$OUT_DIR/" \;
-    if [[ -f "${ROOT_DIR}/changes.txt" ]]; then
-        cp -v "${ROOT_DIR}/changes.txt" "${OUT_DIR}/changes.txt"
-    fi
+    python3 "${ROOT_DIR}/scripts/generate_changes.py" \
+        --output "${OUT_DIR}/changes.txt" \
+        --firefox-dir "$FIREFOX_DIR" \
+        --firefox-ref "$FIREFOX_REF" \
+        --rust-version "${RUST_VERSION:-}" || true
     log "Packaged artifacts copied to: ${OUT_DIR}"
     ls -lh "$OUT_DIR"
 }
