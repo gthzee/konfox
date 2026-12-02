@@ -164,3 +164,10 @@ pref("browser.topsites.contile.enabled", false);
 pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
 pref("browser.preferences.moreFromMozilla", false);
 
+// ---------------------------------------------------------------------------
+// Könfox: Firefox UA compatibility (addons.mozilla.org) & PID-only tab hover
+// ---------------------------------------------------------------------------
+pref("general.useragent.compatMode.firefox", true);
+pref("browser.tabs.hoverPreview.showThumbnails", false);
+pref("browser.tabs.tooltipsShowPidAndActiveness", true);
+

@@ -5491,6 +5491,256 @@ def patch_konfox_company_and_about_dialog(firefox_dir: Path, dry_run: bool) -> l
     return touched
 
 
+def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str]:
+    """
+    Step 31 — UX cleanups & addons.mozilla.org compatibility:
+      31a. browser/moz.configure: imply MOZ_APP_UA_NAME="Firefox" so Gecko emits
+           a genuine standard Firefox User-Agent (Firefox/<ver>) and AMO
+           (addons.mozilla.org) allows direct add-on installs without showing
+           "To use these add-ons, you'll need to download Firefox".
+      31b. browser/base/content/appmenu-viewcache.inc.xhtml: hide
+           "Report broken site" in the hamburger AppMenu (kept in DOM so
+           ReportBrokenSite.sys.mjs never throws on getViewNode/setAttribute).
+      31c. browser/themes/shared/tabbrowser/tab-groups-list.css: size the
+           "Tidy up your tabs" Könfox logo cleanly (96x96).
+      31d. browser/components/tabbrowser/content/tab-hover-preview.mjs,
+           browser/themes/shared/tabbrowser/tab-hover-preview.css, and
+           browser/components/tabbrowser/Tabbrowser.sys.mjs: show ONLY the tab
+           PID (e.g. "pid: 1234") when hovering a tab (no title, URL, [A],
+           thumbnail, container badge, or Add Note button).
+    """
+    touched: list[str] = []
+
+    def _edit(rel: str, replacements: list[tuple[str, str]], marker: str) -> None:
+        p = firefox_dir / rel
+        if not p.is_file():
+            return
+        orig = p.read_text(encoding="utf-8", errors="replace")
+        if marker in orig:
+            return
+        patched = orig
+        for old, new in replacements:
+            if old in patched:
+                patched = patched.replace(old, new, 1)
+        if patched != orig:
+            if not dry_run:
+                p.write_text(patched, encoding="utf-8")
+            touched.append(rel)
+
+    # 31a. Genuine Firefox User-Agent token for addons.mozilla.org compatibility
+    _edit(
+        "browser/moz.configure",
+        [
+            (
+                'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")',
+                'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
+                '# [Könfox] Report genuine Firefox UA token so addons.mozilla.org allows direct add-on installs.\n'
+                'imply_option("MOZ_APP_UA_NAME", "Firefox")',
+            ),
+        ],
+        marker='imply_option("MOZ_APP_UA_NAME", "Firefox")',
+    )
+
+    # 31b. Remove "Report broken site" from hamburger AppMenu (keep node in DOM for ReportBrokenSite.sys.mjs)
+    _edit(
+        "browser/base/content/appmenu-viewcache.inc.xhtml",
+        [
+            (
+                '      <toolbarbutton id="appMenu-report-broken-site-button"\n'
+                '                     class="subviewbutton subviewbutton-nav"\n'
+                '                     data-l10n-id="appmenuitem-report-broken-site"\n'
+                '                     closemenu="none"\n'
+                '                     disabled="true"\n'
+                '                     command="cmd_reportBrokenSite"/>',
+                '      <!-- [Könfox] Hide Report broken site from AppMenu -->\n'
+                '      <toolbarbutton id="appMenu-report-broken-site-button"\n'
+                '                     class="subviewbutton subviewbutton-nav"\n'
+                '                     data-l10n-id="appmenuitem-report-broken-site"\n'
+                '                     closemenu="none"\n'
+                '                     disabled="true"\n'
+                '                     hidden="true"\n'
+                '                     style="display: none;"\n'
+                '                     command="cmd_reportBrokenSite"/>',
+            ),
+        ],
+        marker="[Könfox] Hide Report broken site from AppMenu",
+    )
+
+    # 31c. Size Könfox logo cleanly above "Tidy up your tabs" in Tab Groups panel
+    _edit(
+        "browser/themes/shared/tabbrowser/tab-groups-list.css",
+        [
+            (
+                ".tab-groups-list-empty-state-header {",
+                "/* [Könfox] Size Könfox logo cleanly above Tidy up your tabs. */\n"
+                ".tab-groups-list-empty-state-image {\n"
+                "  width: 96px;\n"
+                "  height: 96px;\n"
+                "  object-fit: contain;\n"
+                "}\n\n"
+                ".tab-groups-list-empty-state-header {",
+            ),
+        ],
+        marker="[Könfox] Size Könfox logo cleanly above Tidy up your tabs.",
+    )
+
+    # 31d. Tab hover preview: show literally ONLY PID (no title, URL, [A], thumbnail, container, or Add Note)
+    _edit(
+        "browser/components/tabbrowser/content/tab-hover-preview.mjs",
+        [
+            (
+                "  #maybeRequestThumbnail() {\n"
+                "    let tab = this.#tab;",
+                "  #maybeRequestThumbnail() {\n"
+                "    // [Könfox] PID-only tab hover: skip thumbnail capture.\n"
+                "    return;\n"
+                "    let tab = this.#tab;",
+            ),
+            (
+                "  get #displayPids() {\n"
+                "    const pids = this.win.gBrowser.getTabPids(this.#tab);\n"
+                "    if (!pids.length) {\n"
+                '      return "";\n'
+                "    }\n"
+                "\n"
+                '    let pidLabel = pids.length > 1 ? "pids" : "pid";\n'
+                '    return `${pidLabel}: ${pids.join(", ")}`;\n'
+                "  }",
+                "  get #displayPids() {\n"
+                "    const pids = this.win.gBrowser.getTabPids(this.#tab);\n"
+                "    if (!pids.length) {\n"
+                "      return `pid: ${Services.appinfo.processID}`;\n"
+                "    }\n"
+                "\n"
+                '    let pidLabel = pids.length > 1 ? "pids" : "pid";\n'
+                '    return `${pidLabel}: ${pids.join(", ")}`;\n'
+                "  }",
+            ),
+            (
+                '    this.panelElement.querySelector(".tab-preview-title").textContent =\n'
+                "      this.#displayTitle;\n"
+                '    this.panelElement.querySelector(".tab-preview-uri").textContent =\n'
+                "      this.#displayURI;\n"
+                "\n"
+                "    this.#updateContainerIndicator();\n"
+                "\n"
+                "    if (lazy.Tabbrowser.prefs.showPidAndActiveness) {\n"
+                '      this.panelElement.querySelector(".tab-preview-pid").textContent =\n'
+                "        this.#displayPids;\n"
+                '      this.panelElement.querySelector(".tab-preview-activeness").textContent =\n'
+                "        this.#displayActiveness + this.#displaySponsorProtection;\n"
+                "    } else {\n"
+                '      this.panelElement.querySelector(".tab-preview-pid").textContent = "";\n'
+                '      this.panelElement.querySelector(".tab-preview-activeness").textContent =\n'
+                '        "";\n'
+                "    }\n"
+                "\n"
+                "    if (lazy.prefUseTabNotes && lazy.TabNotes.isEligible(this.#tab)) {\n"
+                "      let note = await lazy.TabNotes.get(this.#tab);\n"
+                "\n"
+                "      if (note) {\n"
+                "        this.#addNoteButton.remove();\n"
+                "      } else {\n"
+                "        this.#interactiveArea.append(this.#addNoteButton);\n"
+                "\n"
+                "        let showNewBadge = Services.prefs.getBoolPref(\n"
+                '          "browser.tabs.notes.newBadge.enabled",\n'
+                "          true\n"
+                "        );\n"
+                "        this.#addNoteButton\n"
+                '          .querySelector("moz-badge")\n'
+                '          .toggleAttribute("hidden", !showNewBadge);\n'
+                "      }\n"
+                "    } else {\n"
+                "      this.#addNoteButton.remove();\n"
+                "    }",
+                "    // [Könfox] PID-only tab hover: display only the process ID.\n"
+                '    this.panelElement.querySelector(".tab-preview-title").textContent = "";\n'
+                '    this.panelElement.querySelector(".tab-preview-uri").textContent = "";\n'
+                '    const containerInd = this.panelElement.querySelector(".tab-preview-container-indicator");\n'
+                "    if (containerInd) {\n"
+                "      containerInd.hidden = true;\n"
+                "    }\n"
+                '    this.panelElement.querySelector(".tab-preview-pid").textContent =\n'
+                "      this.#displayPids;\n"
+                '    this.panelElement.querySelector(".tab-preview-activeness").textContent = "";\n'
+                "    this.#addNoteButton.remove();\n"
+                "    this.#thumbnailElement = null;",
+            ),
+        ],
+        marker="[Könfox] PID-only tab hover:",
+    )
+
+    # 31e. Compact PID-only styling for #tab-preview-panel
+    _edit(
+        "browser/themes/shared/tabbrowser/tab-hover-preview.css",
+        [
+            (
+                "#tab-preview-panel {\n"
+                "  --panel-width: 280px;",
+                "/* [Könfox] Compact PID-only tab hover panel. */\n"
+                "#tab-preview-panel {\n"
+                "  --panel-width: auto;\n"
+                "  min-width: 0;",
+            ),
+            (
+                ".tab-preview-pid-activeness {\n"
+                "  color: var(--text-color-deemphasized);\n"
+                "  display: flex;\n"
+                "  justify-content: space-between;\n"
+                "}",
+                ".tab-preview-title,\n"
+                ".tab-preview-uri,\n"
+                ".tab-preview-container-indicator,\n"
+                ".tab-preview-activeness,\n"
+                ".tab-preview-thumbnail-container,\n"
+                ".tab-preview-content-interactive {\n"
+                "  display: none !important;\n"
+                "}\n\n"
+                ".tab-preview-pid-activeness {\n"
+                "  color: inherit;\n"
+                "  display: flex;\n"
+                "  white-space: nowrap;\n"
+                "}",
+            ),
+        ],
+        marker="[Könfox] Compact PID-only tab hover panel.",
+    )
+
+    # 31f. Fallback native tab tooltip (when hoverPreview is disabled): PID only
+    _edit(
+        "browser/components/tabbrowser/Tabbrowser.sys.mjs",
+        [
+            (
+                "  getTabTooltip(tab, includeLabel = true) {\n"
+                "    let labelArray = [];\n"
+                "    if (includeLabel) {\n"
+                "      labelArray.push(\n"
+                '        Tabbrowser.#fullLabels.get(tab) || tab.getAttribute("label")\n'
+                "      );\n"
+                "    }",
+                "  getTabTooltip(tab, includeLabel = true) {\n"
+                "    // [Könfox] PID-only tab tooltip when hovering tabs.\n"
+                "    const pids = this.getTabPids(tab);\n"
+                "    if (pids.length) {\n"
+                '      let pidLabel = pids.length > 1 ? "pids" : "pid";\n'
+                '      return `${pidLabel}: ${pids.join(", ")}`;\n'
+                "    }\n"
+                "    return `pid: ${Services.appinfo.processID}`;\n"
+                "    let labelArray = [];\n"
+                "    if (includeLabel) {\n"
+                "      labelArray.push(\n"
+                '        Tabbrowser.#fullLabels.get(tab) || tab.getAttribute("label")\n'
+                "      );\n"
+                "    }",
+            ),
+        ],
+        marker="[Könfox] PID-only tab tooltip when hovering tabs.",
+    )
+
+    return touched
+
+
 def patch_bootstrapped_windows_rs(windows_rs_dir: Path, dry_run: bool) -> list[str]:
     """
     Belt-and-suspenders patch for Mozilla's bootstrapped `~/.mozbuild/windows-rs`
@@ -5587,6 +5837,7 @@ def main() -> int:
         ("Own AppData\\Konfox dir, Win7 launcher guard & complete telemetry removal", lambda: patch_konfox_profile_launcher_and_telemetry(args.firefox_dir, args.dry_run)),
         ("Settings & UI cleanup (remove sponsors/support/newsletter/data-collection/more-from-project, Könfox default-browser & icon picker)", lambda: patch_konfox_settings_and_ui_cleanup(args.firefox_dir, args.dry_run)),
         ("Company/Publisher -> Könfox Project & About Könfox Nightly copy/links cleanup", lambda: patch_konfox_company_and_about_dialog(args.firefox_dir, args.dry_run)),
+        ("Tab Groups Könfox icon, hide Report Broken Site, PID-only tab hover & AMO Firefox UA compat", lambda: patch_konfox_ux_and_amo_compat(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()

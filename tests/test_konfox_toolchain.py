@@ -1891,6 +1891,137 @@ class KonfoxToolchainTests(unittest.TestCase):
         self.assertNotIn("Firefox".encode("utf-16le"), ver_blob)
         self.assertNotIn("Mozilla".encode("utf-16le"), ver_blob)
 
+    def test_step31_ux_and_amo_compat(self) -> None:
+        brand_dir = ROOT / "branding" / "konfox"
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            files = {
+                "browser/moz.configure": (
+                    'imply_option("MOZ_APP_VENDOR", "Mozilla")\n'
+                    'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
+                ),
+                "browser/base/content/appmenu-viewcache.inc.xhtml": (
+                    '      <toolbarbutton id="appMenu-report-broken-site-button"\n'
+                    '                     class="subviewbutton subviewbutton-nav"\n'
+                    '                     data-l10n-id="appmenuitem-report-broken-site"\n'
+                    '                     closemenu="none"\n'
+                    '                     disabled="true"\n'
+                    '                     command="cmd_reportBrokenSite"/>\n'
+                ),
+                "browser/themes/shared/tabbrowser/tab-groups-list.css": (
+                    ".tab-groups-list-empty-state-header {\n  font-size: larger;\n}\n"
+                ),
+                "browser/themes/shared/illustrations/tab-groups.svg": "<svg>KIT_TAB_GROUPS</svg>",
+                "browser/components/tabbrowser/content/tab-hover-preview.mjs": (
+                    "  #maybeRequestThumbnail() {\n"
+                    "    let tab = this.#tab;\n"
+                    "  }\n"
+                    "  get #displayPids() {\n"
+                    "    const pids = this.win.gBrowser.getTabPids(this.#tab);\n"
+                    "    if (!pids.length) {\n"
+                    '      return "";\n'
+                    "    }\n"
+                    "\n"
+                    '    let pidLabel = pids.length > 1 ? "pids" : "pid";\n'
+                    '    return `${pidLabel}: ${pids.join(", ")}`;\n'
+                    "  }\n"
+                    "  async #updatePreview(tab = null) {\n"
+                    '    this.panelElement.querySelector(".tab-preview-title").textContent =\n'
+                    "      this.#displayTitle;\n"
+                    '    this.panelElement.querySelector(".tab-preview-uri").textContent =\n'
+                    "      this.#displayURI;\n"
+                    "\n"
+                    "    this.#updateContainerIndicator();\n"
+                    "\n"
+                    "    if (lazy.Tabbrowser.prefs.showPidAndActiveness) {\n"
+                    '      this.panelElement.querySelector(".tab-preview-pid").textContent =\n'
+                    "        this.#displayPids;\n"
+                    '      this.panelElement.querySelector(".tab-preview-activeness").textContent =\n'
+                    "        this.#displayActiveness + this.#displaySponsorProtection;\n"
+                    "    } else {\n"
+                    '      this.panelElement.querySelector(".tab-preview-pid").textContent = "";\n'
+                    '      this.panelElement.querySelector(".tab-preview-activeness").textContent =\n'
+                    '        "";\n'
+                    "    }\n"
+                    "\n"
+                    "    if (lazy.prefUseTabNotes && lazy.TabNotes.isEligible(this.#tab)) {\n"
+                    "      let note = await lazy.TabNotes.get(this.#tab);\n"
+                    "\n"
+                    "      if (note) {\n"
+                    "        this.#addNoteButton.remove();\n"
+                    "      } else {\n"
+                    "        this.#interactiveArea.append(this.#addNoteButton);\n"
+                    "\n"
+                    "        let showNewBadge = Services.prefs.getBoolPref(\n"
+                    '          "browser.tabs.notes.newBadge.enabled",\n'
+                    "          true\n"
+                    "        );\n"
+                    "        this.#addNoteButton\n"
+                    '          .querySelector("moz-badge")\n'
+                    '          .toggleAttribute("hidden", !showNewBadge);\n'
+                    "      }\n"
+                    "    } else {\n"
+                    "      this.#addNoteButton.remove();\n"
+                    "    }\n"
+                    "  }\n"
+                ),
+                "browser/themes/shared/tabbrowser/tab-hover-preview.css": (
+                    "#tab-preview-panel {\n"
+                    "  --panel-width: 280px;\n"
+                    "}\n"
+                    ".tab-preview-pid-activeness {\n"
+                    "  color: var(--text-color-deemphasized);\n"
+                    "  display: flex;\n"
+                    "  justify-content: space-between;\n"
+                    "}\n"
+                ),
+                "browser/components/tabbrowser/Tabbrowser.sys.mjs": (
+                    "  getTabTooltip(tab, includeLabel = true) {\n"
+                    "    let labelArray = [];\n"
+                    "    if (includeLabel) {\n"
+                    "      labelArray.push(\n"
+                    '        Tabbrowser.#fullLabels.get(tab) || tab.getAttribute("label")\n'
+                    "      );\n"
+                    "    }\n"
+                    '    return labelArray.join("\\n");\n'
+                    "  }\n"
+                ),
+            }
+            for rel, content in files.items():
+                p = ff / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            touched = apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False)
+            self.assertEqual(len(touched), 6)
+            self.assertIn('imply_option("MOZ_APP_UA_NAME", "Firefox")', (ff / "browser/moz.configure").read_text())
+            self.assertIn('style="display: none;"', (ff / "browser/base/content/appmenu-viewcache.inc.xhtml").read_text())
+            self.assertIn(".tab-groups-list-empty-state-image", (ff / "browser/themes/shared/tabbrowser/tab-groups-list.css").read_text())
+            thp = (ff / "browser/components/tabbrowser/content/tab-hover-preview.mjs").read_text()
+            self.assertIn("PID-only tab hover", thp)
+            self.assertIn("Services.appinfo.processID", thp)
+            thp_css = (ff / "browser/themes/shared/tabbrowser/tab-hover-preview.css").read_text()
+            self.assertIn("--panel-width: auto;", thp_css)
+            self.assertIn(".tab-preview-title,", thp_css)
+            tb = (ff / "browser/components/tabbrowser/Tabbrowser.sys.mjs").read_text()
+            self.assertIn("PID-only tab tooltip", tb)
+            # Idempotent
+            self.assertEqual(apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False), [])
+
+            # Tab Groups mascot SVG replaced with Könfox logo
+            replaced = apply_branding.replace_mascot_kit_everywhere(ff, brand_dir)
+            self.assertIn("browser/themes/shared/illustrations/tab-groups.svg", replaced)
+            self.assertEqual(
+                (ff / "browser/themes/shared/illustrations/tab-groups.svg").read_bytes(),
+                (brand_dir / "content/about-logo.svg").read_bytes(),
+            )
+
+            # Branding prefs check
+            bjs = (brand_dir / "pref/firefox-branding.js").read_text(encoding="utf-8")
+            self.assertIn('pref("general.useragent.compatMode.firefox", true);', bjs)
+            self.assertIn('pref("network.http.http3.enable", false);', bjs)
+            self.assertIn('pref("browser.tabs.hoverPreview.showThumbnails", false);', bjs)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

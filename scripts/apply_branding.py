@@ -410,6 +410,7 @@ _KIT_SVG_NAME_RE = re.compile(r"(?:^|[-_])kit(?:[-_.]|$)", re.IGNORECASE)
 _EXTRA_MASCOT_SVGS = (
     "browser/themes/shared/addons/extensions-panel-empty-onboarding.svg",
     "browser/themes/shared/addons/extensions-panel-empty.svg",
+    "browser/themes/shared/illustrations/tab-groups.svg",
 )
 
 
