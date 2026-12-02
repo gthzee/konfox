@@ -291,7 +291,24 @@ jobs:
             --work-dir /tmp/konfox-work \
             all
 
-      - name: Upload Könfox Nightly Windows 7 x64 Installer & Portable ZIP
+      - name: Prepare release changes.txt
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p out
+          FIREFOX_REV="$(git -C /tmp/konfox-work/firefox rev-parse --short HEAD 2>/dev/null || echo "${{ inputs.firefox_ref }}")"
+          {
+            echo "Könfox Nightly — Build #${{ github.run_number }}"
+            echo "Date (UTC): $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "Upstream Firefox: mozilla-firefox/firefox@${FIREFOX_REV} (${{ inputs.firefox_ref }})"
+            echo "Rust toolchain (Win7-patched): ${{ needs.build-patched-rust.outputs.rust_version }}"
+            echo ""
+            if [ -f changes.txt ]; then
+              cat changes.txt
+            fi
+          } > out/changes.txt
+          ls -lh out/
+
+      - name: Upload Könfox Nightly Windows 7 x64 Installer, Portable ZIP & changes.txt
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
@@ -300,8 +317,7 @@ jobs:
           path: |
             out/*.installer.exe
             out/*.zip
-            out/SHA256SUMS.txt
-            out/win7-pe-audit.txt
+            out/changes.txt
           retention-days: 30
 
       - name: Publish GitHub Release (optional)
@@ -317,9 +333,8 @@ jobs:
             - PE Subsystem version: **6.01 (Windows 7 SP1)**
             - Windows content sandbox: **Enabled**
             - Bundled MSVC CRT + UCRT DLLs: **Included**
-            - Automated Win7 PE32+ import audit: see attached `win7-pe-audit.txt`
+            - Release notes & changes: see attached `changes.txt`
           files: |
             out/*.installer.exe
             out/*.zip
-            out/SHA256SUMS.txt
-            out/win7-pe-audit.txt
+            out/changes.txt
