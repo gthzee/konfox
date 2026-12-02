@@ -165,9 +165,9 @@ pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
 pref("browser.preferences.moreFromMozilla", false);
 
 // ---------------------------------------------------------------------------
-// Könfox: Firefox UA compatibility (addons.mozilla.org) & PID-only tab hover
+// Könfox: Konfox UA globally (Firefox UA only on AMO) & URL+PID tab hover
 // ---------------------------------------------------------------------------
-pref("general.useragent.compatMode.firefox", true);
+pref("general.useragent.compatMode.firefox", false);
 pref("browser.tabs.hoverPreview.showThumbnails", false);
 pref("browser.tabs.tooltipsShowPidAndActiveness", true);
 

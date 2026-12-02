@@ -1900,6 +1900,29 @@ class KonfoxToolchainTests(unittest.TestCase):
                     'imply_option("MOZ_APP_VENDOR", "Mozilla")\n'
                     'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
                 ),
+                "netwerk/protocol/http/nsHttpHandler.h": (
+                    "  const nsCString& UserAgent(bool aShouldResistFingerprinting);\n"
+                ),
+                "netwerk/protocol/http/nsHttpHandler.cpp": (
+                    '  // Add the "User-Agent" header\n'
+                    "  rv = request->SetHeader(nsHttp::User_Agent,\n"
+                    "                          UserAgent(aShouldResistFingerprinting), false,\n"
+                    "                          nsHttpHeaderArray::eVarietyRequestDefault);\n"
+                    "  return mUserAgent;\n"
+                    "}\n"
+                    "\n"
+                    "void nsHttpHandler::BuildUserAgent() {\n"
+                ),
+                "netwerk/protocol/http/nsHttpChannel.cpp": (
+                    "  if (!LoadIsUserAgentHeaderModified()) {\n"
+                    "    rv = mRequestHead.SetHeader(\n"
+                    "        nsHttp::User_Agent,\n"
+                    "        gHttpHandler->UserAgent(nsContentUtils::ShouldResistFingerprinting(\n"
+                    "            this, RFPTarget::HttpUserAgent)),\n"
+                    "        false, nsHttpHeaderArray::eVarietyRequestEnforceDefault);\n"
+                    "    MOZ_ASSERT(NS_SUCCEEDED(rv));\n"
+                    "  }\n"
+                ),
                 "browser/base/content/appmenu-viewcache.inc.xhtml": (
                     '      <toolbarbutton id="appMenu-report-broken-site-button"\n'
                     '                     class="subviewbutton subviewbutton-nav"\n'
@@ -1993,8 +2016,13 @@ class KonfoxToolchainTests(unittest.TestCase):
                 p.write_text(content, encoding="utf-8")
 
             touched = apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False)
-            self.assertEqual(len(touched), 6)
-            self.assertIn('imply_option("MOZ_APP_UA_NAME", "Firefox")', (ff / "browser/moz.configure").read_text())
+            self.assertEqual(len(touched), 9)
+            self.assertIn('imply_option("MOZ_APP_UA_NAME", "Konfox")', (ff / "browser/moz.configure").read_text())
+            self.assertIn("void UserAgentForURI(", (ff / "netwerk/protocol/http/nsHttpHandler.h").read_text())
+            hh_cpp = (ff / "netwerk/protocol/http/nsHttpHandler.cpp").read_text()
+            self.assertIn('host.EqualsLiteral("addons.mozilla.org")', hh_cpp)
+            self.assertIn("UserAgentForURI(aURI, aShouldResistFingerprinting, konfoxUA);", hh_cpp)
+            self.assertIn("gHttpHandler->UserAgentForURI(", (ff / "netwerk/protocol/http/nsHttpChannel.cpp").read_text())
             self.assertIn('style="display: none;"', (ff / "browser/base/content/appmenu-viewcache.inc.xhtml").read_text())
             self.assertIn(".tab-groups-list-empty-state-image", (ff / "browser/themes/shared/tabbrowser/tab-groups-list.css").read_text())
             thp = (ff / "browser/components/tabbrowser/content/tab-hover-preview.mjs").read_text()
@@ -2021,7 +2049,7 @@ class KonfoxToolchainTests(unittest.TestCase):
 
             # Branding prefs check
             bjs = (brand_dir / "pref/firefox-branding.js").read_text(encoding="utf-8")
-            self.assertIn('pref("general.useragent.compatMode.firefox", true);', bjs)
+            self.assertIn('pref("general.useragent.compatMode.firefox", false);', bjs)
             self.assertIn('pref("network.http.http3.enable", false);', bjs)
             self.assertIn('pref("browser.tabs.hoverPreview.showThumbnails", false);', bjs)
 
@@ -2106,6 +2134,20 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn("Firefox Version: 159.0a1", out_txt)
             self.assertIn("mozilla-firefox/firefox@deadbeef12 (main)", out_txt)
             self.assertIn("Rust (Win7-patched): 1.94.0", out_txt)
+            self.assertIn("== Upstream Mozilla Firefox Changes (only related to Könfox) ==", out_txt)
+            self.assertNotIn("== Könfox Changes", out_txt)
+            self.assertNotIn("latest 40 commits", out_txt)
+
+        # Verify relevance filter keeps desktop Windows/Gecko changes and drops unrelated platforms/features
+        self.assertTrue(generate_changes.is_konfox_relevant_commit("Bug 2044103 - Polyfill avar v2 for DirectWrite web fonts r=jfkthame"))
+        self.assertTrue(generate_changes.is_konfox_relevant_commit("Bug 2098621 - Run the initial ScrollToRef from a script runner r=emilio"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2044103 - Polyfill avar v2 for Core Text web fonts r=jfkthame"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2044103 - Polyfill avar v2 for FreeType web fonts r=jfkthame"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2100046: Keep kiosk windows in fullscreen on macOS r=mac-reviewers"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2027947 - Load absolute icon paths in nsWindow::SetIcon on GTK r=gtk-reviewers"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099889 - Enable DDR telemetry on Nightly r=necko-reviewers"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2098883 [wpt PR 65834] - Test Trusted Types a=testonly"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2094444 - Add a -moz-windows-11 media feature r=dshin"))
 
 
 if __name__ == "__main__":

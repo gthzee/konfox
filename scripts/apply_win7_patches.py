@@ -5580,11 +5580,14 @@ def patch_konfox_company_and_about_dialog(firefox_dir: Path, dry_run: bool) -> l
 
 def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str]:
     """
-    Step 31 — UX cleanups & addons.mozilla.org compatibility:
-      31a. browser/moz.configure: imply MOZ_APP_UA_NAME="Firefox" so Gecko emits
-           a genuine standard Firefox User-Agent (Firefox/<ver>) and AMO
-           (addons.mozilla.org) allows direct add-on installs without showing
-           "To use these add-ons, you'll need to download Firefox".
+    Step 31 — UX cleanups & dual User-Agent (Konfox globally, Firefox on AMO):
+      31a. browser/moz.configure + netwerk/protocol/http/nsHttpHandler.{h,cpp} +
+           netwerk/protocol/http/nsHttpChannel.cpp:
+           - General sites receive standard Konfox User-Agent ("Konfox/<ver>").
+           - addons.mozilla.org and *.addons.mozilla.org receive standard
+             Firefox User-Agent ("Firefox/<ver>") for both HTTP requests and
+             navigator.userAgent (copied from the document channel in Navigator.cpp)
+             so AMO allows direct add-on installs.
       31b. browser/base/content/appmenu-viewcache.inc.xhtml: hide
            "Report broken site" in the hamburger AppMenu (kept in DOM so
            ReportBrokenSite.sys.mjs never throws on getViewNode/setAttribute).
@@ -5614,18 +5617,134 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 p.write_text(patched, encoding="utf-8")
             touched.append(rel)
 
-    # 31a. Genuine Firefox User-Agent token for addons.mozilla.org compatibility
+    # 31a-1. Identify as Konfox globally (ASCII HTTP token)
     _edit(
         "browser/moz.configure",
         [
             (
                 'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")',
                 'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
-                '# [Könfox] Report genuine Firefox UA token so addons.mozilla.org allows direct add-on installs.\n'
-                'imply_option("MOZ_APP_UA_NAME", "Firefox")',
+                '# [Könfox] Identify as Konfox globally; AMO gets Firefox UA via nsHttpHandler::UserAgentForURI.\n'
+                'imply_option("MOZ_APP_UA_NAME", "Konfox")',
             ),
         ],
-        marker='imply_option("MOZ_APP_UA_NAME", "Firefox")',
+        marker='imply_option("MOZ_APP_UA_NAME", "Konfox")',
+    )
+
+    # 31a-2. Declare nsHttpHandler::UserAgentForURI in nsHttpHandler.h
+    _edit(
+        "netwerk/protocol/http/nsHttpHandler.h",
+        [
+            (
+                "  const nsCString& UserAgent(bool aShouldResistFingerprinting);",
+                "  const nsCString& UserAgent(bool aShouldResistFingerprinting);\n"
+                "  // [Könfox] Emit Firefox UA only on addons.mozilla.org (AMO), Konfox elsewhere.\n"
+                "  void UserAgentForURI(nsIURI* aURI, bool aShouldResistFingerprinting,\n"
+                "                       nsCString& aOut);",
+            ),
+        ],
+        marker="void UserAgentForURI(nsIURI* aURI",
+    )
+
+    # 31a-3. Implement nsHttpHandler::UserAgentForURI and use it in AddStandardRequestHeaders
+    _edit(
+        "netwerk/protocol/http/nsHttpHandler.cpp",
+        [
+            (
+                '  // Add the "User-Agent" header\n'
+                "  rv = request->SetHeader(nsHttp::User_Agent,\n"
+                "                          UserAgent(aShouldResistFingerprinting), false,\n"
+                "                          nsHttpHeaderArray::eVarietyRequestDefault);",
+                '  // [Könfox] Add the "User-Agent" header (Firefox on AMO, Konfox elsewhere)\n'
+                "  nsAutoCString konfoxUA;\n"
+                "  UserAgentForURI(aURI, aShouldResistFingerprinting, konfoxUA);\n"
+                "  rv = request->SetHeader(nsHttp::User_Agent, konfoxUA, false,\n"
+                "                          nsHttpHeaderArray::eVarietyRequestDefault);",
+            ),
+            (
+                "  return mUserAgent;\n"
+                "}\n"
+                "\n"
+                "void nsHttpHandler::BuildUserAgent() {",
+                "  return mUserAgent;\n"
+                "}\n"
+                "\n"
+                "void nsHttpHandler::UserAgentForURI(nsIURI* aURI,\n"
+                "                                    bool aShouldResistFingerprinting,\n"
+                "                                    nsCString& aOut) {\n"
+                "  // [Könfox] General sites see Konfox/<ver>; addons.mozilla.org sees Firefox/<ver>.\n"
+                "  aOut.Assign(UserAgent(aShouldResistFingerprinting));\n"
+                "  if (aShouldResistFingerprinting || !mUserAgentOverride.IsVoid() || !aURI) {\n"
+                "    return;\n"
+                "  }\n"
+                "  nsAutoCString host;\n"
+                "  if (NS_FAILED(aURI->GetAsciiHost(host))) {\n"
+                "    return;\n"
+                "  }\n"
+                "  char* buf = host.BeginWriting();\n"
+                "  for (uint32_t i = 0, len = host.Length(); i < len; ++i) {\n"
+                "    if (buf[i] >= 'A' && buf[i] <= 'Z') {\n"
+                "      buf[i] = static_cast<char>(buf[i] + ('a' - 'A'));\n"
+                "    }\n"
+                "  }\n"
+                '  static constexpr nsLiteralCString kAmoSuffix = ".addons.mozilla.org"_ns;\n'
+                "  const bool isAmo =\n"
+                '      host.EqualsLiteral("addons.mozilla.org") ||\n'
+                "      (host.Length() > kAmoSuffix.Length() &&\n"
+                "       memcmp(host.get() + host.Length() - kAmoSuffix.Length(),\n"
+                "              kAmoSuffix.get(), kAmoSuffix.Length()) == 0);\n"
+                "  if (!isAmo) {\n"
+                "    return;\n"
+                "  }\n"
+                "  nsAutoCString appToken;\n"
+                "  appToken.Append(' ');\n"
+                "  appToken.Append(mAppName);\n"
+                "  appToken.Append('/');\n"
+                "  appToken.Append(mAppVersion);\n"
+                "  nsAutoCString firefoxToken;\n"
+                "  if (!mCompatFirefoxEnabled) {\n"
+                "    firefoxToken.Append(' ');\n"
+                "    firefoxToken.Append(mCompatFirefox);\n"
+                "  }\n"
+                "  aOut.ReplaceSubstring(appToken, firefoxToken);\n"
+                "}\n"
+                "\n"
+                "void nsHttpHandler::BuildUserAgent() {",
+            ),
+        ],
+        marker="void nsHttpHandler::UserAgentForURI(",
+    )
+
+    # 31a-4. Use UserAgentForURI when nsHttpChannel recalculates default User-Agent
+    #        (Navigator::GetUserAgent also reads this header from the document channel!)
+    _edit(
+        "netwerk/protocol/http/nsHttpChannel.cpp",
+        [
+            (
+                "  if (!LoadIsUserAgentHeaderModified()) {\n"
+                "    rv = mRequestHead.SetHeader(\n"
+                "        nsHttp::User_Agent,\n"
+                "        gHttpHandler->UserAgent(nsContentUtils::ShouldResistFingerprinting(\n"
+                "            this, RFPTarget::HttpUserAgent)),\n"
+                "        false, nsHttpHeaderArray::eVarietyRequestEnforceDefault);\n"
+                "    MOZ_ASSERT(NS_SUCCEEDED(rv));\n"
+                "  }",
+                "  if (!LoadIsUserAgentHeaderModified()) {\n"
+                "    // [Könfox] Keep per-URI AMO Firefox UA override during recalculation.\n"
+                "    nsAutoCString konfoxUA;\n"
+                "    gHttpHandler->UserAgentForURI(\n"
+                "        mURI,\n"
+                "        nsContentUtils::ShouldResistFingerprinting(this,\n"
+                "                                                   RFPTarget::HttpUserAgent),\n"
+                "        konfoxUA);\n"
+                "    rv = mRequestHead.SetHeader(\n"
+                "        nsHttp::User_Agent, konfoxUA, false,\n"
+                "        nsHttpHeaderArray::eVarietyRequestEnforceDefault);\n"
+                "    MOZ_ASSERT(NS_SUCCEEDED(rv));\n"
+                "  }",
+            ),
+        ],
+        marker="gHttpHandler->UserAgentForURI(",
     )
 
     # 31b. Remove "Report broken site" from hamburger AppMenu (keep node in DOM for ReportBrokenSite.sys.mjs)
