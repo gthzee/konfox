@@ -1900,6 +1900,31 @@ class KonfoxToolchainTests(unittest.TestCase):
                     'imply_option("MOZ_APP_VENDOR", "Mozilla")\n'
                     'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
                 ),
+                "netwerk/protocol/http/nsHttpHandler.cpp": (
+                    "                         mCompatDevice.Length() + mDeviceModelId.Length() + 13);\n"
+                    "  mUserAgent += mMisc;\n"
+                    "  mUserAgent += ')';\n"
+                    "\n"
+                    "  // Product portion\n"
+                    "  mUserAgent += ' ';\n"
+                    "  mUserAgent += mProduct;\n"
+                    "  mUserAgent += '/';\n"
+                    "  mUserAgent += mProductSub;\n"
+                    "\n"
+                    '  bool isFirefox = mAppName.EqualsLiteral("Firefox");\n'
+                    "  if (isFirefox || mCompatFirefoxEnabled) {\n"
+                    '    // "Firefox/x.y" (compatibility) app token\n'
+                    "    mUserAgent += ' ';\n"
+                    "    mUserAgent += mCompatFirefox;\n"
+                    "  }\n"
+                    "  if (!isFirefox) {\n"
+                    "    // App portion\n"
+                    "    mUserAgent += ' ';\n"
+                    "    mUserAgent += mAppName;\n"
+                    "    mUserAgent += '/';\n"
+                    "    mUserAgent += mAppVersion;\n"
+                    "  }\n"
+                ),
                 "browser/base/content/appmenu-viewcache.inc.xhtml": (
                     '      <toolbarbutton id="appMenu-report-broken-site-button"\n'
                     '                     class="subviewbutton subviewbutton-nav"\n'
@@ -2005,8 +2030,11 @@ class KonfoxToolchainTests(unittest.TestCase):
                 p.write_text(content, encoding="utf-8")
 
             touched = apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False)
-            self.assertEqual(len(touched), 6)
+            self.assertEqual(len(touched), 7)
             self.assertIn('imply_option("MOZ_APP_UA_NAME", "Konfox")', (ff / "browser/moz.configure").read_text())
+            hh_cpp = (ff / "netwerk/protocol/http/nsHttpHandler.cpp").read_text()
+            self.assertIn("if (!isFirefox && mCompatFirefoxEnabled && !mAppName.IsEmpty())", hh_cpp)
+            self.assertIn("if (!isFirefox && !mCompatFirefoxEnabled)", hh_cpp)
             self.assertIn('style="display: none;"', (ff / "browser/base/content/appmenu-viewcache.inc.xhtml").read_text())
             self.assertIn(".tab-groups-list-empty-state-image", (ff / "browser/themes/shared/tabbrowser/tab-groups-list.css").read_text())
             thp = (ff / "browser/components/tabbrowser/content/tab-hover-preview.mjs").read_text()

@@ -5620,18 +5620,87 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 p.write_text(patched, encoding="utf-8")
             touched.append(rel)
 
-    # 31a. Unified UA: "Firefox/<uaver> Konfox/<appver>" (via general.useragent.compatMode.firefox=true)
+    # 31a. Unified UA: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; Konfox/163.0a1; rv:163.0) Gecko/20100101 Firefox/163.0"
+    #      Putting Konfox/<ver> inside the UA comment while keeping Firefox/<ver> at the end
+    #      satisfies BOTH strict end-anchored Firefox parsers (web.whatsapp.com / Meta, AMO)
+    #      AND identifies as Konfox everywhere.
     _edit(
         "browser/moz.configure",
         [
             (
                 'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")',
                 'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
-                '# [Könfox] Emit unified "Firefox/<ver> Konfox/<ver>" UA (with compatMode.firefox=true).\n'
+                '# [Könfox] Emit unified UA with Konfox/<ver> + standard Firefox/<ver>.\n'
                 'imply_option("MOZ_APP_UA_NAME", "Konfox")',
             ),
         ],
         marker='imply_option("MOZ_APP_UA_NAME", "Konfox")',
+    )
+
+    _edit(
+        "netwerk/protocol/http/nsHttpHandler.cpp",
+        [
+            (
+                "                         mCompatDevice.Length() + mDeviceModelId.Length() + 13);",
+                "                         mCompatDevice.Length() + mDeviceModelId.Length() + 16);",
+            ),
+            (
+                "  mUserAgent += mMisc;\n"
+                "  mUserAgent += ')';\n"
+                "\n"
+                "  // Product portion\n"
+                "  mUserAgent += ' ';\n"
+                "  mUserAgent += mProduct;\n"
+                "  mUserAgent += '/';\n"
+                "  mUserAgent += mProductSub;\n"
+                "\n"
+                '  bool isFirefox = mAppName.EqualsLiteral("Firefox");\n'
+                "  if (isFirefox || mCompatFirefoxEnabled) {\n"
+                '    // "Firefox/x.y" (compatibility) app token\n'
+                "    mUserAgent += ' ';\n"
+                "    mUserAgent += mCompatFirefox;\n"
+                "  }\n"
+                "  if (!isFirefox) {\n"
+                "    // App portion\n"
+                "    mUserAgent += ' ';\n"
+                "    mUserAgent += mAppName;\n"
+                "    mUserAgent += '/';\n"
+                "    mUserAgent += mAppVersion;\n"
+                "  }",
+                '  // [Könfox] Place Konfox/<ver> inside the UA comment when compatMode.firefox is enabled\n'
+                "  // so strict parsers (e.g. web.whatsapp.com, Meta, AMO) see trailing Firefox/<ver>\n"
+                "  // while still identifying as Konfox everywhere.\n"
+                '  bool isFirefox = mAppName.EqualsLiteral("Firefox");\n'
+                "  if (!isFirefox && mCompatFirefoxEnabled && !mAppName.IsEmpty()) {\n"
+                "    mUserAgent += mAppName;\n"
+                "    mUserAgent += '/';\n"
+                "    mUserAgent += mAppVersion;\n"
+                '    mUserAgent.AppendLiteral("; ");\n'
+                "  }\n"
+                "  mUserAgent += mMisc;\n"
+                "  mUserAgent += ')';\n"
+                "\n"
+                "  // Product portion\n"
+                "  mUserAgent += ' ';\n"
+                "  mUserAgent += mProduct;\n"
+                "  mUserAgent += '/';\n"
+                "  mUserAgent += mProductSub;\n"
+                "\n"
+                "  if (isFirefox || mCompatFirefoxEnabled) {\n"
+                '    // "Firefox/x.y" (compatibility) app token\n'
+                "    mUserAgent += ' ';\n"
+                "    mUserAgent += mCompatFirefox;\n"
+                "  }\n"
+                "  if (!isFirefox && !mCompatFirefoxEnabled) {\n"
+                "    // App portion\n"
+                "    mUserAgent += ' ';\n"
+                "    mUserAgent += mAppName;\n"
+                "    mUserAgent += '/';\n"
+                "    mUserAgent += mAppVersion;\n"
+                "  }",
+            ),
+        ],
+        marker="[Könfox] Place Konfox/<ver> inside the UA comment",
     )
 
     # 31b. Remove "Report broken site" from hamburger AppMenu (keep node in DOM for ReportBrokenSite.sys.mjs)
