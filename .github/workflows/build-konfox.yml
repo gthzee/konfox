@@ -294,10 +294,13 @@ jobs:
             all
 
       - name: Generate release changes.txt (Könfox-relevant upstream Firefox changes)
+        id: changes
         if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          FIREFOX_REV="$(git -C /tmp/konfox-work/firefox rev-parse --short=10 HEAD 2>/dev/null || echo "${{ inputs.firefox_ref }}")"
+          echo "firefox_rev=${FIREFOX_REV}" >> "$GITHUB_OUTPUT"
           python3 scripts/generate_changes.py \
             --output out/changes.txt \
             --firefox-dir /tmp/konfox-work/firefox \
@@ -328,7 +331,7 @@ jobs:
           name: "Könfox Nightly (Win7 SP1 x64) — Build #${{ github.run_number }}"
           prerelease: true
           body: |
-            Automated Linux -> Windows 7 SP1 x64 cross-compile of **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ inputs.firefox_ref }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
+            Automated Linux -> Windows 7 SP1 x64 cross-compile of **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
 
             - PE Subsystem version: **6.01 (Windows 7 SP1)**
             - Windows content sandbox: **Enabled**
