@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 generate_changes.py — Automatically generate release `changes.txt` containing
-ONLY upstream mozilla-firefox/firefox changes relevant to Könfox (Windows 7
-SP1 x64 desktop browser).
+ONLY NEW upstream mozilla-firefox/firefox changes relevant to Könfox (Windows 7
+SP1 x64 desktop browser) since the previous published Könfox release.
 
 Zero third-party dependencies (Python stdlib only). Never fails a build if
 offline or rate-limited; gracefully falls back to local git metadata.
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -27,11 +28,11 @@ UPSTREAM_REPO = "mozilla-firefox/firefox"
 EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Non-Windows / mobile / non-x64 platforms
     re.compile(
-        r"\b(macos|mac\s+os|os\s*x|cocoa|appkit|core\s*graphics|core\s*text|nswindow|metal\b|"
+        r"\b(macos|mac\s+os|os\s*x|darwin|cocoa|appkit|core\s*graphics|core\s*text|nswindow|metal\b|"
         r"ios\b|ipad|iphone|"
-        r"android|fenix|fennec|focus\b|geckoview|mobile/|a-c\b|ac:|"
+        r"android|fenix|fennec|focus\b|geckoview|mobile/|a-c\b|ac:|application-services|"
         r"linux|gtk\d?|wayland|x11|xwayland|pipewire|pulseaudio|alsa|dbus|flatpak|snapcraft|"
-        r"freetype2?|fontconfig|"
+        r"freetype2?|fontconfig|pango\w*|"
         r"freebsd|openbsd|netbsd|solaris|haiku|"
         r"arm64|aarch64|armv7|riscv|loongarch|ppc64|s390x|mips\b|big[- ]endian)\b",
         re.IGNORECASE,
@@ -47,25 +48,31 @@ EXCLUDE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b(telemetry|glean|nimbus|experimenter|asrouter|messaging[- ]system|normandy|"
         r"pocket|sponsored|spocs?|contile|quicksuggest|merino|unified\s*ads|"
-        r"ai\s*chat|aichat|chatbot|smart\s*window|ml[- ]engine|onnx|llama|genai|"
+        r"ai\s*chat|aichat|chatbot|smart\s*window|smart\s*tab\s*grouping|semantic\s*history|"
+        r"ml[- ]engine|ml\s+runs?|onnx|llama|genai|inference\s+process|shared\s+embedder|"
+        r"engine_run|engine_creation|model_download|model_deletion|flowId|"
         r"link\s*preview|translations?|bergamot|crash[- ]?report(?:er|ing)|socorro|"
         r"onboarding|about:welcome|firefox\s+view|firefox\s+backup|fxbackup|"
-        r"fxa\b|firefox\s+accounts?|mozilla\s+vpn|relay\b|monitor\b|shopping|review\s*checker|"
-        r"report\s+broken\s+site|tab\s+notes?|nova\b|profile\s*selector|"
-        r"remote[- ]settings|newtab|activity[- ]stream|weather\s+widget)\b",
+        r"fxa\b|firefox\s+accounts?|(?:mozilla\s+)?vpn\b|relay\b|monitor\b|shopping|review\s*checker|"
+        r"report\s+broken\s+site|tab\s+notes?|nova\b|profile\s*selector|moz-promo|"
+        r"remote[- ]settings|new\s*tab|activity[- ]stream|weather\s+widget|"
+        r"feature\s+callouts?|cfr\b|holiday\s+promo|seasonal\s+\w*\s*wallpapers?|"
+        r"trending\s+searches|about:logging|uploaded\s+profiles)\b",
         re.IGNORECASE,
     ),
+    # Release-channel-only flags (Könfox tracks Nightly)
+    re.compile(r"\bon\s+release\b", re.IGNORECASE),
     # Test-only, CI, linting, docs, localization, and build-infra noise
     re.compile(
-        r"(\[wpt\b|a=testonly|no\s+bug\b|"
+        r"(\[wpt\b|a=testonly|no\s+bug\b|task_?graph|tgg_|"
         r"\b(mochitest|reftest|crashtest|xpcshell|web[- ]platform[- ]tests?|wpt[- ]|"
-        r"marionette|webdriver|talos|raptor|browsertime|perftest|geckodriver|"
+        r"marionette|webdriver|talos|raptor|browsertime|perftest|geckodriver|mockito|"
         r"taskcluster|treeherder|try[- ]?server|autoland|lando\b|phabricator|"
         r"eslint|prettier|clang[- ]format|ruff\b|flake8|mypy\b|lint(?:er|ing)?|"
-        r"intermittent|disable\s+test|skip\s+test|test[- ]only|unit\s*test|"
-        r"add\s+(?:[\w-]+\s+){0,3}tests?\b|tests?\s+for\b|tests?\s+that\b|fix\s+tests?\b|"
+        r"intermittent|disable\s+test|skip\s+test|test[- ]only|unit\s*test|ui\s+tests?|"
+        r"add\s+(?:[\w-]+\s+){0,3}tests?\b|add\s+testcases?\b|tests?\s+for\b|tests?\s+that\b|fix\s+tests?\b|"
         r"update\s+mdn|jsdoc|storybook|mach\s+doc|docs?/|api\s+reference|document\s+\w+|"
-        r"l10n|fluent\s+migration|"
+        r"\bdocs\b|add\s+a\s+page\s+on\b|\bskill\b|l10n|fluent\s+migration|"
         r"vendor\s+test|browser_[a-z0-9_]+\.js|test_[a-z0-9_]+\.(?:html|js|py|cpp))\b)",
         re.IGNORECASE,
     ),
@@ -100,7 +107,7 @@ def is_konfox_relevant_commit(subject: str) -> bool:
 def clean_subject(subject: str) -> str:
     s = subject.strip()
     s = REVIEW_TAG_RE.sub("", s).strip()
-    return s.rstrip(".,;")
+    return s.rstrip(".,;- ")
 
 
 def _run_git(repo_dir: Path, *args: str) -> str:
@@ -119,6 +126,22 @@ def _run_git(repo_dir: Path, *args: str) -> str:
         return ""
 
 
+class _StripAuthRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Strip Authorization header when redirecting across hosts (e.g. GitHub -> S3/Azure)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            old_host = urllib.parse.urlparse(req.full_url).netloc.lower()
+            new_host = urllib.parse.urlparse(newurl).netloc.lower()
+            if old_host != new_host:
+                new_req.remove_header("Authorization")
+        return new_req
+
+
+_OPENER = urllib.request.build_opener(_StripAuthRedirectHandler)
+
+
 def _gh_get_json(url: str, token: str | None = None) -> object | None:
     headers = {
         "Accept": "application/vnd.github+json",
@@ -128,86 +151,125 @@ def _gh_get_json(url: str, token: str | None = None) -> object | None:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _OPENER.open(req, timeout=20) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except Exception:
         return None
 
 
-def _gh_get_text(url: str, token: str | None = None) -> str:
+def _gh_get_text(url: str, token: str | None = None, accept: str | None = None) -> str:
     headers = {"User-Agent": "konfox-release-notes/1.0"}
+    if accept:
+        headers["Accept"] = accept
     if token:
         headers["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _OPENER.open(req, timeout=20) as resp:
             return resp.read().decode("utf-8", errors="replace")
     except Exception:
         return ""
 
 
-def find_previous_upstream_sha(konfox_repo: str | None, token: str | None) -> str | None:
+def find_previous_release_info(
+    konfox_repo: str | None, token: str | None
+) -> tuple[str | None, str | None, str | None]:
     """
-    Look up the most recent GitHub Release on `konfox_repo` and extract its
-    upstream Firefox commit SHA (from attached changes.txt or release body).
+    Look up the most recent published GitHub Release on `konfox_repo` and extract:
+      (prev_tag, prev_upstream_sha, prev_published_at)
+    Uses `_StripAuthRedirectHandler` so downloading `changes.txt` never fails on
+    cross-host redirects to `objects.githubusercontent.com`.
     """
     if not konfox_repo:
-        return None
+        return None, None, None
     releases = _gh_get_json(
         f"https://api.github.com/repos/{konfox_repo}/releases?per_page=5",
         token=token,
     )
     if not isinstance(releases, list):
-        return None
+        return None, None, None
 
     sha_re = re.compile(r"mozilla-firefox/firefox@([0-9a-f]{7,40})\b", re.IGNORECASE)
     for rel in releases:
         if not isinstance(rel, dict) or rel.get("draft"):
             continue
+        tag = str(rel.get("tag_name") or "") or None
+        published_at = str(rel.get("published_at") or rel.get("created_at") or "") or None
         body = str(rel.get("body") or "")
         m = sha_re.search(body)
         if m:
-            return m.group(1)
+            return tag, m.group(1), published_at
         for asset in rel.get("assets") or []:
             if isinstance(asset, dict) and asset.get("name") == "changes.txt":
+                # Prefer API asset URL when authenticated, fallback to public download URL
+                asset_api_url = asset.get("url")
                 dl_url = asset.get("browser_download_url")
-                if dl_url:
-                    txt = _gh_get_text(str(dl_url), token=token)
-                    m2 = sha_re.search(txt)
-                    if m2:
-                        return m2.group(1)
-        return None
-    return None
+                txt = ""
+                if token and asset_api_url:
+                    txt = _gh_get_text(
+                        str(asset_api_url), token=token, accept="application/octet-stream"
+                    )
+                if not txt and dl_url:
+                    txt = _gh_get_text(str(dl_url), token=None)
+                m2 = sha_re.search(txt)
+                if m2:
+                    return tag, m2.group(1), published_at
+        return tag, None, published_at
+    return None, None, None
 
 
 def fetch_relevant_upstream_commits(
     head_sha: str,
+    prev_tag: str | None,
     prev_sha: str | None,
+    prev_published_at: str | None,
     firefox_dir: Path | None,
     token: str | None,
     limit: int = 40,
 ) -> list[str]:
     """
-    Fetch upstream mozilla-firefox/firefox commits and keep ONLY those relevant
-    to Könfox (Windows 7 SP1 x64 desktop browser).
+    Fetch ONLY NEW upstream mozilla-firefox/firefox commits since the previous
+    published Könfox release and keep ONLY those relevant to Könfox.
     """
     raw_pairs: list[tuple[str, str]] = []
+    have_exact_range = False
 
-    if prev_sha and head_sha and not head_sha.startswith(prev_sha):
+    # 1. Exact commit-to-commit range against previous release's upstream SHA
+    if prev_sha and head_sha:
+        if head_sha.lower().startswith(prev_sha.lower()) or prev_sha.lower().startswith(head_sha.lower()):
+            tag_note = f" ({prev_tag})" if prev_tag else ""
+            return [f"- No new upstream Firefox changes since the previous release{tag_note}."]
         cmp_data = _gh_get_json(
             f"https://api.github.com/repos/{UPSTREAM_REPO}/compare/{prev_sha}...{head_sha}",
             token=token,
         )
         if isinstance(cmp_data, dict) and isinstance(cmp_data.get("commits"), list):
+            have_exact_range = True
             for item in reversed(cmp_data["commits"]):
                 sha = str(item.get("sha") or "")[:10]
                 msg = str((item.get("commit") or {}).get("message") or "").splitlines()[0]
                 if sha and msg:
                     raw_pairs.append((sha, msg))
 
-    if not raw_pairs:
+    # 2. Timestamp range fallback if previous release had no SHA recorded
+    if not have_exact_range and prev_published_at:
         ref = head_sha or "main"
-        # Fetch up to 100 recent upstream commits so plenty survive filtering
+        qs = urllib.parse.urlencode({"sha": ref, "since": prev_published_at, "per_page": 100})
+        data = _gh_get_json(
+            f"https://api.github.com/repos/{UPSTREAM_REPO}/commits?{qs}",
+            token=token,
+        )
+        if isinstance(data, list):
+            have_exact_range = True
+            for item in data:
+                sha = str(item.get("sha") or "")[:10]
+                msg = str((item.get("commit") or {}).get("message") or "").splitlines()[0]
+                if sha and msg:
+                    raw_pairs.append((sha, msg))
+
+    # 3. First-ever release (no prior release exists): fetch recent commits up to head
+    if not have_exact_range and not raw_pairs:
+        ref = head_sha or "main"
         data = _gh_get_json(
             f"https://api.github.com/repos/{UPSTREAM_REPO}/commits?sha={ref}&per_page=100",
             token=token,
@@ -219,7 +281,7 @@ def fetch_relevant_upstream_commits(
                 if sha and msg:
                     raw_pairs.append((sha, msg))
 
-    if not raw_pairs and firefox_dir:
+    if not have_exact_range and not raw_pairs and firefox_dir:
         local_log = _run_git(firefox_dir, "log", "-n100", "--pretty=format:%h\t%s")
         for line in local_log.splitlines():
             if "\t" in line:
@@ -227,17 +289,20 @@ def fetch_relevant_upstream_commits(
                 raw_pairs.append((sha.strip(), msg.strip()))
 
     filtered: list[str] = []
+    seen_subjects: set[str] = set()
     for sha, msg in raw_pairs:
         if not is_konfox_relevant_commit(msg):
             continue
         cleaned = clean_subject(msg)
-        if cleaned:
+        if cleaned and cleaned not in seen_subjects:
+            seen_subjects.add(cleaned)
             filtered.append(f"- {sha} {cleaned}")
             if len(filtered) >= limit:
                 break
 
     if not filtered:
-        return ["- No Könfox-relevant upstream changes detected in this range."]
+        tag_note = f" ({prev_tag})" if prev_tag else ""
+        return [f"- No new Könfox-relevant upstream changes since the previous release{tag_note}."]
     return filtered
 
 
@@ -286,10 +351,12 @@ def generate_changes_text(
         if not up_commits:
             up_commits = ["- (offline build)"]
     else:
-        prev_upstream_sha = find_previous_upstream_sha(konfox_repo, token)
+        prev_tag, prev_sha, prev_published_at = find_previous_release_info(konfox_repo, token)
         up_commits = fetch_relevant_upstream_commits(
             head_sha=head_sha,
-            prev_sha=prev_upstream_sha,
+            prev_tag=prev_tag,
+            prev_sha=prev_sha,
+            prev_published_at=prev_published_at,
             firefox_dir=firefox_dir,
             token=token,
             limit=upstream_limit,
@@ -320,7 +387,7 @@ def generate_changes_text(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Auto-generate Könfox release changes.txt with Könfox-relevant upstream Firefox changes."
+        description="Auto-generate Könfox release changes.txt with NEW Könfox-relevant upstream Firefox changes."
     )
     parser.add_argument("--output", type=Path, required=True, help="Output file path (e.g. out/changes.txt)")
     parser.add_argument("--konfox-dir", type=Path, default=Path(__file__).resolve().parent.parent)

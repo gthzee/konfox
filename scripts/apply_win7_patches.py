@@ -5580,14 +5580,13 @@ def patch_konfox_company_and_about_dialog(firefox_dir: Path, dry_run: bool) -> l
 
 def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str]:
     """
-    Step 31 — UX cleanups & dual User-Agent (Konfox globally, Firefox on AMO):
-      31a. browser/moz.configure + netwerk/protocol/http/nsHttpHandler.{h,cpp} +
-           netwerk/protocol/http/nsHttpChannel.cpp:
-           - General sites receive standard Konfox User-Agent ("Konfox/<ver>").
-           - addons.mozilla.org and *.addons.mozilla.org receive standard
-             Firefox User-Agent ("Firefox/<ver>") for both HTTP requests and
-             navigator.userAgent (copied from the document channel in Navigator.cpp)
-             so AMO allows direct add-on installs.
+    Step 31 — UX cleanups & unified Firefox + Konfox User-Agent:
+      31a. browser/moz.configure: imply MOZ_APP_UA_NAME="Konfox" (paired with
+           general.useragent.compatMode.firefox=true in firefox-branding.js) so
+           Gecko natively emits:
+             Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:163.0) Gecko/20100101 Firefox/163.0 Konfox/163.0a1
+           allowing sites like addons.mozilla.org (AMO) and web.whatsapp.com to
+           detect Firefox while still identifying as Konfox everywhere.
       31b. browser/base/content/appmenu-viewcache.inc.xhtml: hide
            "Report broken site" in the hamburger AppMenu (kept in DOM so
            ReportBrokenSite.sys.mjs never throws on getViewNode/setAttribute).
@@ -5595,9 +5594,13 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
            "Tidy up your tabs" Könfox logo cleanly (96x96).
       31d. browser/components/tabbrowser/content/tab-hover-preview.mjs,
            browser/themes/shared/tabbrowser/tab-hover-preview.css, and
-           browser/components/tabbrowser/Tabbrowser.sys.mjs: show ONLY the tab
-           URL and PID (e.g. "example.com" + "pid: 1234") when hovering a tab
-           (no title, [A], thumbnail, container badge, or Add Note button).
+           browser/components/tabbrowser/Tabbrowser.sys.mjs:
+           - Tied to Settings -> "Tabs and browsing interaction" ->
+             "Show an image preview when you hover on a tab"
+             (browser.tabs.hoverPreview.showThumbnails):
+             * Unchecked ([ ]): show NOTHING at all when hovering a tab.
+             * Checked ([v]): show ONLY the tab URL and PID (no title, [A],
+               thumbnail, container badge, or Add Note button).
     """
     touched: list[str] = []
 
@@ -5617,134 +5620,18 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 p.write_text(patched, encoding="utf-8")
             touched.append(rel)
 
-    # 31a-1. Identify as Konfox globally (ASCII HTTP token)
+    # 31a. Unified UA: "Firefox/<uaver> Konfox/<appver>" (via general.useragent.compatMode.firefox=true)
     _edit(
         "browser/moz.configure",
         [
             (
                 'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")',
                 'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
-                '# [Könfox] Identify as Konfox globally; AMO gets Firefox UA via nsHttpHandler::UserAgentForURI.\n'
+                '# [Könfox] Emit unified "Firefox/<ver> Konfox/<ver>" UA (with compatMode.firefox=true).\n'
                 'imply_option("MOZ_APP_UA_NAME", "Konfox")',
             ),
         ],
         marker='imply_option("MOZ_APP_UA_NAME", "Konfox")',
-    )
-
-    # 31a-2. Declare nsHttpHandler::UserAgentForURI in nsHttpHandler.h
-    _edit(
-        "netwerk/protocol/http/nsHttpHandler.h",
-        [
-            (
-                "  const nsCString& UserAgent(bool aShouldResistFingerprinting);",
-                "  const nsCString& UserAgent(bool aShouldResistFingerprinting);\n"
-                "  // [Könfox] Emit Firefox UA only on addons.mozilla.org (AMO), Konfox elsewhere.\n"
-                "  void UserAgentForURI(nsIURI* aURI, bool aShouldResistFingerprinting,\n"
-                "                       nsCString& aOut);",
-            ),
-        ],
-        marker="void UserAgentForURI(nsIURI* aURI",
-    )
-
-    # 31a-3. Implement nsHttpHandler::UserAgentForURI and use it in AddStandardRequestHeaders
-    _edit(
-        "netwerk/protocol/http/nsHttpHandler.cpp",
-        [
-            (
-                '  // Add the "User-Agent" header\n'
-                "  rv = request->SetHeader(nsHttp::User_Agent,\n"
-                "                          UserAgent(aShouldResistFingerprinting), false,\n"
-                "                          nsHttpHeaderArray::eVarietyRequestDefault);",
-                '  // [Könfox] Add the "User-Agent" header (Firefox on AMO, Konfox elsewhere)\n'
-                "  nsAutoCString konfoxUA;\n"
-                "  UserAgentForURI(aURI, aShouldResistFingerprinting, konfoxUA);\n"
-                "  rv = request->SetHeader(nsHttp::User_Agent, konfoxUA, false,\n"
-                "                          nsHttpHeaderArray::eVarietyRequestDefault);",
-            ),
-            (
-                "  return mUserAgent;\n"
-                "}\n"
-                "\n"
-                "void nsHttpHandler::BuildUserAgent() {",
-                "  return mUserAgent;\n"
-                "}\n"
-                "\n"
-                "void nsHttpHandler::UserAgentForURI(nsIURI* aURI,\n"
-                "                                    bool aShouldResistFingerprinting,\n"
-                "                                    nsCString& aOut) {\n"
-                "  // [Könfox] General sites see Konfox/<ver>; addons.mozilla.org sees Firefox/<ver>.\n"
-                "  aOut.Assign(UserAgent(aShouldResistFingerprinting));\n"
-                "  if (aShouldResistFingerprinting || !mUserAgentOverride.IsVoid() || !aURI) {\n"
-                "    return;\n"
-                "  }\n"
-                "  nsAutoCString host;\n"
-                "  if (NS_FAILED(aURI->GetAsciiHost(host))) {\n"
-                "    return;\n"
-                "  }\n"
-                "  char* buf = host.BeginWriting();\n"
-                "  for (uint32_t i = 0, len = host.Length(); i < len; ++i) {\n"
-                "    if (buf[i] >= 'A' && buf[i] <= 'Z') {\n"
-                "      buf[i] = static_cast<char>(buf[i] + ('a' - 'A'));\n"
-                "    }\n"
-                "  }\n"
-                '  static constexpr nsLiteralCString kAmoSuffix = ".addons.mozilla.org"_ns;\n'
-                "  const bool isAmo =\n"
-                '      host.EqualsLiteral("addons.mozilla.org") ||\n'
-                "      (host.Length() > kAmoSuffix.Length() &&\n"
-                "       memcmp(host.get() + host.Length() - kAmoSuffix.Length(),\n"
-                "              kAmoSuffix.get(), kAmoSuffix.Length()) == 0);\n"
-                "  if (!isAmo) {\n"
-                "    return;\n"
-                "  }\n"
-                "  nsAutoCString appToken;\n"
-                "  appToken.Append(' ');\n"
-                "  appToken.Append(mAppName);\n"
-                "  appToken.Append('/');\n"
-                "  appToken.Append(mAppVersion);\n"
-                "  nsAutoCString firefoxToken;\n"
-                "  if (!mCompatFirefoxEnabled) {\n"
-                "    firefoxToken.Append(' ');\n"
-                "    firefoxToken.Append(mCompatFirefox);\n"
-                "  }\n"
-                "  aOut.ReplaceSubstring(appToken, firefoxToken);\n"
-                "}\n"
-                "\n"
-                "void nsHttpHandler::BuildUserAgent() {",
-            ),
-        ],
-        marker="void nsHttpHandler::UserAgentForURI(",
-    )
-
-    # 31a-4. Use UserAgentForURI when nsHttpChannel recalculates default User-Agent
-    #        (Navigator::GetUserAgent also reads this header from the document channel!)
-    _edit(
-        "netwerk/protocol/http/nsHttpChannel.cpp",
-        [
-            (
-                "  if (!LoadIsUserAgentHeaderModified()) {\n"
-                "    rv = mRequestHead.SetHeader(\n"
-                "        nsHttp::User_Agent,\n"
-                "        gHttpHandler->UserAgent(nsContentUtils::ShouldResistFingerprinting(\n"
-                "            this, RFPTarget::HttpUserAgent)),\n"
-                "        false, nsHttpHeaderArray::eVarietyRequestEnforceDefault);\n"
-                "    MOZ_ASSERT(NS_SUCCEEDED(rv));\n"
-                "  }",
-                "  if (!LoadIsUserAgentHeaderModified()) {\n"
-                "    // [Könfox] Keep per-URI AMO Firefox UA override during recalculation.\n"
-                "    nsAutoCString konfoxUA;\n"
-                "    gHttpHandler->UserAgentForURI(\n"
-                "        mURI,\n"
-                "        nsContentUtils::ShouldResistFingerprinting(this,\n"
-                "                                                   RFPTarget::HttpUserAgent),\n"
-                "        konfoxUA);\n"
-                "    rv = mRequestHead.SetHeader(\n"
-                "        nsHttp::User_Agent, konfoxUA, false,\n"
-                "        nsHttpHeaderArray::eVarietyRequestEnforceDefault);\n"
-                "    MOZ_ASSERT(NS_SUCCEEDED(rv));\n"
-                "  }",
-            ),
-        ],
-        marker="gHttpHandler->UserAgentForURI(",
     )
 
     # 31b. Remove "Report broken site" from hamburger AppMenu (keep node in DOM for ReportBrokenSite.sys.mjs)
@@ -5790,10 +5677,23 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
         marker="[Könfox] Size Könfox logo cleanly above Tidy up your tabs.",
     )
 
-    # 31d. Tab hover preview: show ONLY URL and PID (no title, [A], thumbnail, container, or Add Note)
+    # 31d. Tab hover preview: tied to "Show an image preview when you hover on a tab"
+    #      (browser.tabs.hoverPreview.showThumbnails):
+    #        - unchecked: show NOTHING at all when hovering a tab
+    #        - checked:   show ONLY URL and PID (no title, [A], thumbnail, container, or Add Note)
     _edit(
         "browser/components/tabbrowser/content/tab-hover-preview.mjs",
         [
+            (
+                "    if (lazy.Tabbrowser.isTab(tabOrGroup)) {\n"
+                "      // Don't activate tab preview if hovering over the note icon",
+                "    if (lazy.Tabbrowser.isTab(tabOrGroup)) {\n"
+                "      // [Könfox] Unchecking \"Show an image preview when you hover on a tab\" disables tab hover completely.\n"
+                "      if (!lazy.prefDisplayThumbnail) {\n"
+                "        return;\n"
+                "      }\n"
+                "      // Don't activate tab preview if hovering over the note icon",
+            ),
             (
                 "  #maybeRequestThumbnail() {\n"
                 "    let tab = this.#tab;",
@@ -5914,7 +5814,8 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
         marker="[Könfox] Compact URL+PID-only tab hover panel.",
     )
 
-    # 31f. Fallback native tab tooltip (when hoverPreview is disabled): URL + PID only
+    # 31f. Fallback native tab tooltip: suppressed when showThumbnails is unchecked,
+    #      otherwise URL + PID only
     _edit(
         "browser/components/tabbrowser/Tabbrowser.sys.mjs",
         [
@@ -5940,6 +5841,22 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
                 '        Tabbrowser.#fullLabels.get(tab) || tab.getAttribute("label")\n'
                 "      );\n"
                 "    }",
+            ),
+            (
+                "      if (lazy.showTabCardPreview) {\n"
+                "        event.preventDefault();\n"
+                "        return;\n"
+                "      }\n"
+                "      tooltip.label = this.getTabTooltip(tab, true);",
+                "      // [Könfox] Suppress fallback native tooltip when tab hover preview setting is unchecked.\n"
+                "      if (\n"
+                "        lazy.showTabCardPreview ||\n"
+                '        !Services.prefs.getBoolPref("browser.tabs.hoverPreview.showThumbnails", false)\n'
+                "      ) {\n"
+                "        event.preventDefault();\n"
+                "        return;\n"
+                "      }\n"
+                "      tooltip.label = this.getTabTooltip(tab, true);",
             ),
         ],
         marker="[Könfox] URL+PID-only tab tooltip when hovering tabs.",

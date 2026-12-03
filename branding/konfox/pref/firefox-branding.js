@@ -165,9 +165,9 @@ pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
 pref("browser.preferences.moreFromMozilla", false);
 
 // ---------------------------------------------------------------------------
-// Könfox: Konfox UA globally (Firefox UA only on AMO) & URL+PID tab hover
+// Könfox: Unified Firefox+Konfox UA ("Firefox/<ver> Konfox/<ver>") & tab hover
 // ---------------------------------------------------------------------------
-pref("general.useragent.compatMode.firefox", false);
-pref("browser.tabs.hoverPreview.showThumbnails", false);
+pref("general.useragent.compatMode.firefox", true);
+pref("browser.tabs.hoverPreview.showThumbnails", true);
 pref("browser.tabs.tooltipsShowPidAndActiveness", true);
 

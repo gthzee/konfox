@@ -1900,29 +1900,6 @@ class KonfoxToolchainTests(unittest.TestCase):
                     'imply_option("MOZ_APP_VENDOR", "Mozilla")\n'
                     'imply_option("MOZ_APP_ID", "{ec8030f7-c20a-464f-9b0e-13a3a9e97384}")\n'
                 ),
-                "netwerk/protocol/http/nsHttpHandler.h": (
-                    "  const nsCString& UserAgent(bool aShouldResistFingerprinting);\n"
-                ),
-                "netwerk/protocol/http/nsHttpHandler.cpp": (
-                    '  // Add the "User-Agent" header\n'
-                    "  rv = request->SetHeader(nsHttp::User_Agent,\n"
-                    "                          UserAgent(aShouldResistFingerprinting), false,\n"
-                    "                          nsHttpHeaderArray::eVarietyRequestDefault);\n"
-                    "  return mUserAgent;\n"
-                    "}\n"
-                    "\n"
-                    "void nsHttpHandler::BuildUserAgent() {\n"
-                ),
-                "netwerk/protocol/http/nsHttpChannel.cpp": (
-                    "  if (!LoadIsUserAgentHeaderModified()) {\n"
-                    "    rv = mRequestHead.SetHeader(\n"
-                    "        nsHttp::User_Agent,\n"
-                    "        gHttpHandler->UserAgent(nsContentUtils::ShouldResistFingerprinting(\n"
-                    "            this, RFPTarget::HttpUserAgent)),\n"
-                    "        false, nsHttpHeaderArray::eVarietyRequestEnforceDefault);\n"
-                    "    MOZ_ASSERT(NS_SUCCEEDED(rv));\n"
-                    "  }\n"
-                ),
                 "browser/base/content/appmenu-viewcache.inc.xhtml": (
                     '      <toolbarbutton id="appMenu-report-broken-site-button"\n'
                     '                     class="subviewbutton subviewbutton-nav"\n'
@@ -1936,6 +1913,11 @@ class KonfoxToolchainTests(unittest.TestCase):
                 ),
                 "browser/themes/shared/illustrations/tab-groups.svg": "<svg>KIT_TAB_GROUPS</svg>",
                 "browser/components/tabbrowser/content/tab-hover-preview.mjs": (
+                    "  activate(tabOrGroup) {\n"
+                    "    if (lazy.Tabbrowser.isTab(tabOrGroup)) {\n"
+                    "      // Don't activate tab preview if hovering over the note icon\n"
+                    "    }\n"
+                    "  }\n"
                     "  #maybeRequestThumbnail() {\n"
                     "    let tab = this.#tab;\n"
                     "  }\n"
@@ -2008,6 +1990,13 @@ class KonfoxToolchainTests(unittest.TestCase):
                     "    }\n"
                     '    return labelArray.join("\\n");\n'
                     "  }\n"
+                    "  createTooltip(event) {\n"
+                    "      if (lazy.showTabCardPreview) {\n"
+                    "        event.preventDefault();\n"
+                    "        return;\n"
+                    "      }\n"
+                    "      tooltip.label = this.getTabTooltip(tab, true);\n"
+                    "  }\n"
                 ),
             }
             for rel, content in files.items():
@@ -2016,16 +2005,12 @@ class KonfoxToolchainTests(unittest.TestCase):
                 p.write_text(content, encoding="utf-8")
 
             touched = apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False)
-            self.assertEqual(len(touched), 9)
+            self.assertEqual(len(touched), 6)
             self.assertIn('imply_option("MOZ_APP_UA_NAME", "Konfox")', (ff / "browser/moz.configure").read_text())
-            self.assertIn("void UserAgentForURI(", (ff / "netwerk/protocol/http/nsHttpHandler.h").read_text())
-            hh_cpp = (ff / "netwerk/protocol/http/nsHttpHandler.cpp").read_text()
-            self.assertIn('host.EqualsLiteral("addons.mozilla.org")', hh_cpp)
-            self.assertIn("UserAgentForURI(aURI, aShouldResistFingerprinting, konfoxUA);", hh_cpp)
-            self.assertIn("gHttpHandler->UserAgentForURI(", (ff / "netwerk/protocol/http/nsHttpChannel.cpp").read_text())
             self.assertIn('style="display: none;"', (ff / "browser/base/content/appmenu-viewcache.inc.xhtml").read_text())
             self.assertIn(".tab-groups-list-empty-state-image", (ff / "browser/themes/shared/tabbrowser/tab-groups-list.css").read_text())
             thp = (ff / "browser/components/tabbrowser/content/tab-hover-preview.mjs").read_text()
+            self.assertIn("if (!lazy.prefDisplayThumbnail)", thp)
             self.assertIn("URL+PID-only tab hover", thp)
             self.assertIn("this.#displayURI;", thp)
             self.assertIn("Services.appinfo.processID", thp)
@@ -2035,6 +2020,7 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertNotIn(".tab-preview-uri,", thp_css)
             tb = (ff / "browser/components/tabbrowser/Tabbrowser.sys.mjs").read_text()
             self.assertIn("URL+PID-only tab tooltip", tb)
+            self.assertIn("browser.tabs.hoverPreview.showThumbnails", tb)
             self.assertIn("uriSpec", tb)
             # Idempotent
             self.assertEqual(apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False), [])
@@ -2049,9 +2035,9 @@ class KonfoxToolchainTests(unittest.TestCase):
 
             # Branding prefs check
             bjs = (brand_dir / "pref/firefox-branding.js").read_text(encoding="utf-8")
-            self.assertIn('pref("general.useragent.compatMode.firefox", false);', bjs)
+            self.assertIn('pref("general.useragent.compatMode.firefox", true);', bjs)
             self.assertIn('pref("network.http.http3.enable", false);', bjs)
-            self.assertIn('pref("browser.tabs.hoverPreview.showThumbnails", false);', bjs)
+            self.assertIn('pref("browser.tabs.hoverPreview.showThumbnails", true);', bjs)
 
     def test_win7_mfcdm_delayload_and_release_assets(self) -> None:
         """Verify Bug 1889169 Win8+ userenv.dll fix, delay-load PE audit, and 3-file release assets."""
@@ -2148,6 +2134,14 @@ class KonfoxToolchainTests(unittest.TestCase):
         self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099889 - Enable DDR telemetry on Nightly r=necko-reviewers"))
         self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2098883 [wpt PR 65834] - Test Trusted Types a=testonly"))
         self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2094444 - Add a -moz-windows-11 media feature r=dshin"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099183 - Use futexes on Darwin"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099897 - Create proxy classes of PangoAttrList and PangoAttrIterator"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2095812 - Fix the optimized_task_graph_new_config dependencies"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2100090 - Add seasonal wallpaper feature callout images to New Tab"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099368 - Land strings for holiday promo CFR"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2098109 - Create new homepage trending searches related regression UI tests"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099178 - Fix the address bar docs and comments"))
+        self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099965 - Unship allow_old_setParameters on release"))
 
 
 if __name__ == "__main__":
