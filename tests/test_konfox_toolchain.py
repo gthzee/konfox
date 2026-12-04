@@ -2171,6 +2171,180 @@ class KonfoxToolchainTests(unittest.TestCase):
         self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099178 - Fix the address bar docs and comments"))
         self.assertFalse(generate_changes.is_konfox_relevant_commit("Bug 2099965 - Unship allow_old_setParameters on release"))
 
+    def test_ux_polish_neterror_release_body_and_hevc_decoder(self) -> None:
+        """Verify hover checkbox wording, hidden Share ideas under Help, neterror logo replacement,
+        exact GitHub Release body line, and HEVC (H.265) software decoder wiring + libde265 config."""
+        import ast
+
+        # 1. GitHub Release body wording
+        wf_text = (ROOT / ".github/workflows/build-konfox.yml").read_text(encoding="utf-8")
+        self.assertNotIn("Automated Linux -> Windows 7 SP1 x64 cross-compile of ", wf_text)
+        self.assertIn(
+            "**Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, "
+            "built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).",
+            wf_text,
+        )
+
+        # 2. Branding prefs enable HEVC playback/streaming + WebCodecs H.265
+        brand_dir = ROOT / "branding/konfox"
+        bjs = (brand_dir / "pref/firefox-branding.js").read_text(encoding="utf-8")
+        self.assertIn('pref("media.hevc.enabled", true);', bjs)
+        self.assertIn('pref("dom.media.webcodecs.h265.enabled", true);', bjs)
+
+        # 3. setup_libde265 config.h & moz.build sanity (no #define HAVE_ARM32 0 trap!)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import setup_libde265
+
+        cfg_h = setup_libde265._generate_config_h()
+        self.assertNotIn("HAVE_ARM32", cfg_h.replace("`#ifdef HAVE_ARM32`", ""))
+        self.assertIn("#  define HAVE_SSE4_1 1", cfg_h)
+        ast.parse(setup_libde265._generate_moz_build(), filename="libde265/moz.build")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            files = {
+                "browser/locales/en-US/browser/preferences/preferences.ftl": (
+                    "settings-tabs-show-image-in-preview =\n"
+                    "    .label = Show an image preview when you hover on a tab\n"
+                    "    .accessKey = h\n"
+                ),
+                "browser/base/content/browser-menubar.inc.xhtml": (
+                    '      <menuitem id="feedbackPage"\n'
+                    '                data-l10n-id="menu-help-share-ideas"\n'
+                    '                appmenu-data-l10n-id="appmenu-help-share-ideas"/>\n'
+                ),
+                "toolkit/themes/shared/illustrations/no-connection.svg": "<svg>kit</svg>",
+                "toolkit/themes/shared/illustrations/security-error.svg": "<svg>kit</svg>",
+                "toolkit/themes/shared/illustrations/error-malformed-url.svg": "<svg>kit</svg>",
+                "dom/media/platforms/moz.build": (
+                    'DIRS += ["agnostic/bytestreams", "agnostic/eme", "agnostic/gmp", "omx"]\n'
+                    'EXPORTS += [\n'
+                    '    "agnostic/AOMDecoder.h",\n'
+                    '    "agnostic/DAV1DDecoder.h",\n'
+                    ']\n'
+                    'UNIFIED_SOURCES += [\n'
+                    '    "agnostic/AOMDecoder.cpp",\n'
+                    '    "agnostic/DAV1DDecoder.cpp",\n'
+                    ']\n'
+                ),
+                "dom/media/platforms/agnostic/AgnosticDecoderModule.cpp": (
+                    '#include "DAV1DDecoder.h"\n'
+                    '#include "VPXDecoder.h"\n'
+                    "enum class DecoderType {\n"
+                    "  AV1,\n"
+                    "  VPX,\n"
+                    "};\n"
+                    "static bool IsAvailableInDefault(DecoderType type) {\n"
+                    "  switch (type) {\n"
+                    "    case DecoderType::AV1:\n"
+                    "      return StaticPrefs::media_av1_enabled();\n"
+                    "    case DecoderType::VPX:\n"
+                    "      return true;\n"
+                    "    default:\n"
+                    "      return false;\n"
+                    "  }\n"
+                    "}\n"
+                    "static bool IsAvailableInRdd(DecoderType type) {\n"
+                    "  switch (type) {\n"
+                    "    case DecoderType::AV1:\n"
+                    "      return StaticPrefs::media_av1_enabled();\n"
+                    "    case DecoderType::VPX:\n"
+                    "      return StaticPrefs::media_rdd_vpx_enabled();\n"
+                    "    default:\n"
+                    "      return false;\n"
+                    "  }\n"
+                    "}\n"
+                    "bool supports =\n"
+                    "      (AOMDecoder::IsAV1(mimeType) && IsAvailable(DecoderType::AV1)) ||\n"
+                    "      (VPXDecoder::IsVPX(mimeType) && IsAvailable(DecoderType::VPX));\n"
+                    "  if (VPXDecoder::IsVPX(aParams.mConfig.mMimeType)) {\n"
+                    "    m = new VPXDecoder(aParams);\n"
+                    "  }\n"
+                ),
+                "dom/media/ipc/RemoteMediaManagerChild.cpp": (
+                    "#if defined(XP_WIN)\n"
+                    "        if (aLocation == RemoteMediaIn::UtilityProcess_MFMediaEngineCDM ||\n"
+                    "            aLocation == RemoteMediaIn::GpuProcess) {\n"
+                    "          // No software support in most cases for HEVC so guess hardware.\n"
+                    "          return {media::DecodeSupport::HardwareDecode};\n"
+                    "        }\n"
+                    "        return {};\n"
+                    "#else\n"
+                ),
+                "dom/media/platforms/wrappers/MediaChangeMonitor.cpp": (
+                    "  bool IsHardwareAccelerated(nsACString& aFailureReason) const override {\n"
+                    "    // We only support HEVC via hardware decoding.\n"
+                    "    return true;\n"
+                    "  }\n"
+                ),
+                "dom/media/webcodecs/WebCodecsUtils.cpp": (
+                    "bool IsOnLinux() {\n"
+                    "#if defined(XP_LINUX)\n"
+                    "  return true;\n"
+                    "#else\n"
+                    "  return false;\n"
+                    "#endif\n"
+                    "}\n"
+                    "      // H265 is supported only on MacOS in Nightly for now.\n"
+                    "      return StaticPrefs::dom_media_webcodecs_h265_enabled() &&\n"
+                    "             StaticPrefs::media_hevc_enabled() && (IsOnMacOS() || IsOnLinux());\n"
+                ),
+            }
+            for rel, content in files.items():
+                p = ff / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            # Step 31: hover label + hidden feedbackPage
+            t31 = apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False)
+            self.assertIn("browser/locales/en-US/browser/preferences/preferences.ftl", t31)
+            self.assertIn("browser/base/content/browser-menubar.inc.xhtml", t31)
+            self.assertIn(
+                "Show URL and PID preview when you hover on a tab",
+                (ff / "browser/locales/en-US/browser/preferences/preferences.ftl").read_text(encoding="utf-8"),
+            )
+            mb_txt = (ff / "browser/base/content/browser-menubar.inc.xhtml").read_text(encoding="utf-8")
+            self.assertIn('id="feedbackPage"\n                hidden="true"', mb_txt)
+            self.assertEqual(apply_win7_patches.patch_konfox_ux_and_amo_compat(ff, False), [])
+
+            # Neterror Kit SVGs replaced with Könfox logo
+            replaced = apply_branding.replace_mascot_kit_everywhere(ff, brand_dir)
+            logo_bytes = (brand_dir / "content/about-logo.svg").read_bytes()
+            for svg_rel in (
+                "toolkit/themes/shared/illustrations/no-connection.svg",
+                "toolkit/themes/shared/illustrations/security-error.svg",
+                "toolkit/themes/shared/illustrations/error-malformed-url.svg",
+            ):
+                self.assertIn(svg_rel, replaced)
+                self.assertEqual((ff / svg_rel).read_bytes(), logo_bytes)
+
+            # Step 32: dry-run without network + real file edits with pre-staged sentinel
+            lib_dir = ff / "dom/media/platforms/agnostic/libde265"
+            (lib_dir / "libde265").mkdir(parents=True, exist_ok=True)
+            (lib_dir / "libde265/de265.cc").write_text("// stub\n", encoding="utf-8")
+            (lib_dir / "config.h").write_text(cfg_h, encoding="utf-8")
+            (lib_dir / "libde265/de265-version.h").write_text(
+                setup_libde265._generate_version_h(), encoding="utf-8"
+            )
+            (lib_dir / "moz.build").write_text(
+                setup_libde265._generate_moz_build(), encoding="utf-8"
+            )
+            (lib_dir / ".konfox-libde265-version").write_text(
+                f"{setup_libde265.LIBDE265_VERSION}:{setup_libde265.LIBDE265_SHA256}\n",
+                encoding="utf-8",
+            )
+
+            t32 = apply_win7_patches.patch_hevc_software_decoder(ff, False)
+            self.assertIn("dom/media/platforms/agnostic/HEVCDecoder.h", t32)
+            self.assertIn("dom/media/platforms/agnostic/HEVCDecoder.cpp", t32)
+            self.assertIn("dom/media/platforms/moz.build", t32)
+            self.assertIn("dom/media/platforms/agnostic/AgnosticDecoderModule.cpp", t32)
+            self.assertIn("dom/media/ipc/RemoteMediaManagerChild.cpp", t32)
+            self.assertIn("dom/media/platforms/wrappers/MediaChangeMonitor.cpp", t32)
+            self.assertIn("dom/media/webcodecs/WebCodecsUtils.cpp", t32)
+            ast.parse((ff / "dom/media/platforms/moz.build").read_text(encoding="utf-8"))
+            self.assertEqual(apply_win7_patches.patch_hevc_software_decoder(ff, False), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

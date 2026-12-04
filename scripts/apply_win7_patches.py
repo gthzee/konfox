@@ -5931,6 +5931,844 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
         marker="[Könfox] URL+PID-only tab tooltip when hovering tabs.",
     )
 
+    # 8. Rephrase tab hover setting label in about:preferences to match URL+PID-only hover
+    #    (no thumbnail image preview is shown in Könfox).
+    _edit(
+        "browser/locales/en-US/browser/preferences/preferences.ftl",
+        [
+            (
+                "settings-tabs-show-image-in-preview =\n"
+                "    .label = Show an image preview when you hover on a tab\n"
+                "    .accessKey = h",
+                "settings-tabs-show-image-in-preview =\n"
+                "    .label = Show URL and PID preview when you hover on a tab\n"
+                "    .accessKey = h",
+            ),
+        ],
+        marker="Show URL and PID preview when you hover on a tab",
+    )
+
+    # 9. Hide "Share ideas and feedback" under Help (removes it from both Menubar -> Help
+    #    and Hamburger AppMenu -> Help via panelUI.js's `node.hidden` filter, while keeping
+    #    the <menuitem id="feedbackPage"> DOM node intact for utilityOverlay.js).
+    _edit(
+        "browser/base/content/browser-menubar.inc.xhtml",
+        [
+            (
+                '      <menuitem id="feedbackPage"\n'
+                '                data-l10n-id="menu-help-share-ideas"\n'
+                '                appmenu-data-l10n-id="appmenu-help-share-ideas"/>',
+                '      <!-- [Könfox] Hide "Share ideas and feedback" from Help & AppMenu Help -->\n'
+                '      <menuitem id="feedbackPage"\n'
+                '                hidden="true"\n'
+                '                data-l10n-id="menu-help-share-ideas"\n'
+                '                appmenu-data-l10n-id="appmenu-help-share-ideas"/>',
+            ),
+        ],
+        marker='[Könfox] Hide "Share ideas and feedback" from Help & AppMenu Help',
+    )
+
+    return touched
+
+
+_HEVC_DECODER_H = r"""/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+/* [Könfox] Built-in HEVC (H.265) software video decoder backed by libde265 */
+
+#if !defined(HEVCDecoder_h_)
+#  define HEVCDecoder_h_
+
+#  ifndef LIBDE265_STATIC_BUILD
+#    define LIBDE265_STATIC_BUILD 1
+#  endif
+
+#  include <cstdint>
+#  include <unordered_map>
+
+#  include "PerformanceRecorder.h"
+#  include "PlatformDecoderModule.h"
+#  include "libde265/de265.h"
+#  include "mozilla/Result.h"
+
+namespace mozilla {
+namespace layers {
+class BufferRecycleBin;
+}
+
+DDLoggedTypeDeclNameAndBase(HEVCDecoder, MediaDataDecoder);
+
+class HEVCDecoder final : public MediaDataDecoder,
+                          public DecoderDoctorLifeLogger<HEVCDecoder> {
+ public:
+  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(HEVCDecoder, final);
+
+  explicit HEVCDecoder(const CreateDecoderParams& aParams);
+
+  RefPtr<InitPromise> Init() override;
+  RefPtr<DecodePromise> Decode(MediaRawData* aSample) override;
+  RefPtr<DecodePromise> Drain() override;
+  RefPtr<FlushPromise> Flush() override;
+  RefPtr<ShutdownPromise> Shutdown() override;
+
+  nsCString GetDescriptionName() const override {
+    return "hevc libde265 video decoder"_ns;
+  }
+  nsCString GetCodecName() const override { return "hevc"_ns; }
+  ConversionRequired NeedsConversion() const override {
+    return ConversionRequired::kNeedAnnexB;
+  }
+  bool IsHardwareAccelerated(nsACString& aFailureReason) const override {
+    return false;
+  }
+
+ private:
+  struct FrameMeta {
+    int64_t mOffset = 0;
+    media::TimeUnit mTime;
+    media::TimeUnit mDuration;
+    media::TimeUnit mTimecode;
+    bool mKeyframe = false;
+  };
+
+  virtual ~HEVCDecoder();
+  void PushExtraDataIfPresent();
+  RefPtr<DecodePromise> ProcessDecode(MediaRawData* aSample);
+  MediaResult DecodeAvailablePictures(DecodedData& aResults);
+  MediaResult DrainReadyPictures(DecodedData& aResults,
+                                 size_t* aOutDrainedCount = nullptr);
+  Result<already_AddRefed<VideoData>, MediaResult> ConstructImage(
+      const de265_image* aImage);
+
+  de265_decoder_context* mContext = nullptr;
+
+  const VideoInfo mInfo;
+  const RefPtr<TaskQueue> mTaskQueue;
+  const RefPtr<layers::ImageContainer> mImageContainer;
+  const RefPtr<layers::KnowsCompositor> mImageAllocator;
+  const Maybe<TrackingId> mTrackingId;
+  PerformanceRecorderMulti<DecodeStage> mPerformanceRecorder;
+
+  uint64_t mFrameSeq = 0;
+  std::unordered_map<uint64_t, FrameMeta> mPendingMeta;
+  FrameMeta mLastMeta;
+
+  const bool m8bpcOutput;
+  RefPtr<layers::BufferRecycleBin> m8bpcRecycleBin;
+};
+
+}  // namespace mozilla
+
+#endif  // HEVCDecoder_h_
+"""
+
+_HEVC_DECODER_CPP = r"""/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+/* [Könfox] Built-in HEVC (H.265) software video decoder backed by libde265 */
+
+#include "HEVCDecoder.h"
+
+#include <algorithm>
+#include <limits>
+
+#include "AnnexB.h"
+#include "ImageContainer.h"
+#include "PerformanceRecorder.h"
+#include "VideoUtils.h"
+#include "gfxUtils.h"
+#include "mozilla/Span.h"
+#include "mozilla/TaskQueue.h"
+#include "nsThreadUtils.h"
+
+#undef LOG
+#define LOG(arg, ...)                                                      \
+  DDMOZ_LOG_FMT(sPDMLog, mozilla::LogLevel::Debug, "::{}: " arg, __func__, \
+                ##__VA_ARGS__)
+
+namespace mozilla {
+
+using layers::BufferRecycleBin;
+
+HEVCDecoder::HEVCDecoder(const CreateDecoderParams& aParams)
+    : mInfo(aParams.VideoConfig()),
+      mTaskQueue(TaskQueue::Create(
+          GetMediaThreadPool(MediaThreadType::PLATFORM_DECODER),
+          "HEVCDecoder")),
+      mImageContainer(aParams.mImageContainer),
+      mImageAllocator(aParams.mKnowsCompositor),
+      mTrackingId(aParams.mTrackingId),
+      m8bpcOutput(aParams.mOptions.contains(
+          CreateDecoderParams::Option::Output8BitPerChannel)) {
+  if (m8bpcOutput) {
+    m8bpcRecycleBin = MakeRefPtr<BufferRecycleBin>();
+  }
+}
+
+HEVCDecoder::~HEVCDecoder() {
+  if (mContext) {
+    de265_free_decoder(mContext);
+    mContext = nullptr;
+  }
+}
+
+void HEVCDecoder::PushExtraDataIfPresent() {
+  if (!mContext || !mInfo.mExtraData || mInfo.mExtraData->IsEmpty()) {
+    return;
+  }
+  RefPtr<MediaByteBuffer> annexB =
+      AnnexB::ConvertHVCCExtraDataToAnnexB(mInfo.mExtraData.get());
+  if (annexB && !annexB->IsEmpty()) {
+    de265_push_data(mContext, annexB->Elements(),
+                    static_cast<int>(annexB->Length()), 0, nullptr);
+    de265_push_end_of_NAL(mContext);
+    return;
+  }
+  if (AnnexB::IsAnnexB(Span<const uint8_t>(mInfo.mExtraData->Elements(),
+                                           mInfo.mExtraData->Length()))) {
+    de265_push_data(mContext, mInfo.mExtraData->Elements(),
+                    static_cast<int>(mInfo.mExtraData->Length()), 0, nullptr);
+    de265_push_end_of_NAL(mContext);
+  }
+}
+
+RefPtr<MediaDataDecoder::InitPromise> HEVCDecoder::Init() {
+  AUTO_PROFILER_LABEL("HEVCDecoder::Init", MEDIA_PLAYBACK);
+  mContext = de265_new_decoder();
+  if (!mContext) {
+    return HEVCDecoder::InitPromise::CreateAndReject(
+        MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+                    RESULT_DETAIL("Couldn't allocate libde265 HEVC decoder.")),
+        __func__);
+  }
+
+  de265_set_parameter_bool(mContext, DE265_DECODER_PARAM_BOOL_SEI_CHECK_HASH,
+                           0);
+  de265_set_parameter_bool(mContext, DE265_DECODER_PARAM_SUPPRESS_FAULTY_PICTURES,
+                           0);
+
+  size_t threads = 2;
+  if (mInfo.mDisplay.width >= 2048 || mInfo.mImage.width >= 2048) {
+    threads = 8;
+  } else if (mInfo.mDisplay.width >= 1024 || mInfo.mImage.width >= 1024) {
+    threads = 4;
+  }
+  threads = std::min(threads, GetNumberOfProcessors());
+  if (threads > 1) {
+    de265_error err =
+        de265_start_worker_threads(mContext, static_cast<int>(threads));
+    if (err != DE265_OK) {
+      LOG("libde265 worker threads failed ({}), continuing single-threaded",
+          de265_get_error_text(err));
+    }
+  }
+
+  PushExtraDataIfPresent();
+
+  return HEVCDecoder::InitPromise::CreateAndResolve(TrackInfo::kVideoTrack,
+                                                    __func__);
+}
+
+RefPtr<MediaDataDecoder::DecodePromise> HEVCDecoder::Decode(
+    MediaRawData* aSample) {
+  return InvokeAsync<MediaRawData*>(mTaskQueue, this, __func__,
+                                    &HEVCDecoder::ProcessDecode, aSample);
+}
+
+Result<already_AddRefed<VideoData>, MediaResult> HEVCDecoder::ConstructImage(
+    const de265_image* aImage) {
+  const de265_chroma chroma = de265_get_chroma_format(aImage);
+  if (chroma == de265_chroma_mono) {
+    return Err(MediaResult(
+        NS_OK, RESULT_DETAIL("Monochrome HEVC picture skipped (no chroma)")));
+  }
+
+  const int width = de265_get_image_width(aImage, 0);
+  const int height = de265_get_image_height(aImage, 0);
+  const int bpp = de265_get_bits_per_pixel(aImage, 0);
+  if (width <= 0 || height <= 0) {
+    return Err(MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+                           RESULT_DETAIL("Invalid HEVC decoded dimensions")));
+  }
+
+  int yStride = 0;
+  int cbStride = 0;
+  int crStride = 0;
+  const uint8_t* yPlane = de265_get_image_plane(aImage, 0, &yStride);
+  const uint8_t* cbPlane = de265_get_image_plane(aImage, 1, &cbStride);
+  const uint8_t* crPlane = de265_get_image_plane(aImage, 2, &crStride);
+  if (!yPlane || !cbPlane || !crPlane) {
+    return Err(MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+                           RESULT_DETAIL("Missing HEVC decoded YUV planes")));
+  }
+
+  VideoData::QuantizableBuffer b;
+  b.mColorDepth = gfx::ColorDepthForBitDepth(bpp);
+
+  const int mc = de265_get_image_matrix_coefficients(aImage);
+  const int cp = de265_get_image_colour_primaries(aImage);
+  b.mYUVColorSpace =
+      gfxUtils::CicpToColorSpace(
+          static_cast<gfx::CICP::MatrixCoefficients>(mc),
+          static_cast<gfx::CICP::ColourPrimaries>(cp), sPDMLog)
+          .valueOr(DefaultColorSpace({width, height}));
+  b.mColorPrimaries =
+      gfxUtils::CicpToColorPrimaries(
+          static_cast<gfx::CICP::ColourPrimaries>(cp), sPDMLog)
+          .valueOr(gfx::ColorSpace2::BT709);
+  b.mColorRange = de265_get_image_full_range_flag(aImage)
+                      ? gfx::ColorRange::FULL
+                      : gfx::ColorRange::LIMITED;
+
+  b.mPlanes[0].mData = const_cast<uint8_t*>(yPlane);
+  b.mPlanes[0].mStride = yStride;
+  b.mPlanes[0].mWidth = width;
+  b.mPlanes[0].mHeight = height;
+  b.mPlanes[0].mSkip = 0;
+
+  b.mPlanes[1].mData = const_cast<uint8_t*>(cbPlane);
+  b.mPlanes[1].mStride = cbStride;
+  b.mPlanes[1].mWidth = de265_get_image_width(aImage, 1);
+  b.mPlanes[1].mHeight = de265_get_image_height(aImage, 1);
+  b.mPlanes[1].mSkip = 0;
+
+  b.mPlanes[2].mData = const_cast<uint8_t*>(crPlane);
+  b.mPlanes[2].mStride = crStride;
+  b.mPlanes[2].mWidth = de265_get_image_width(aImage, 2);
+  b.mPlanes[2].mHeight = de265_get_image_height(aImage, 2);
+  b.mPlanes[2].mSkip = 0;
+
+  switch (chroma) {
+    case de265_chroma_420:
+      b.mChromaSubsampling = gfx::ChromaSubsampling::HALF_WIDTH_AND_HEIGHT;
+      break;
+    case de265_chroma_422:
+      b.mChromaSubsampling = gfx::ChromaSubsampling::HALF_WIDTH;
+      break;
+    case de265_chroma_444:
+      b.mChromaSubsampling = gfx::ChromaSubsampling::FULL;
+      break;
+    default:
+      b.mChromaSubsampling = gfx::ChromaSubsampling::HALF_WIDTH_AND_HEIGHT;
+      break;
+  }
+
+  FrameMeta meta = mLastMeta;
+  const uint64_t key = static_cast<uint64_t>(
+      reinterpret_cast<uintptr_t>(de265_get_image_user_data(aImage)));
+  if (key != 0) {
+    auto it = mPendingMeta.find(key);
+    if (it != mPendingMeta.end()) {
+      meta = it->second;
+      mPendingMeta.erase(it);
+    }
+  } else {
+    const de265_PTS pts = de265_get_image_PTS(aImage);
+    meta.mTime = media::TimeUnit::FromMicroseconds(pts);
+    meta.mTimecode = meta.mTime;
+  }
+
+  mPerformanceRecorder.Record(
+      meta.mTimecode.ToMicroseconds(), [&](DecodeStage& aStage) {
+        aStage.SetResolution(width, height);
+        switch (chroma) {
+          case de265_chroma_420:
+            aStage.SetImageFormat(DecodeStage::YUV420P);
+            break;
+          case de265_chroma_422:
+            aStage.SetImageFormat(DecodeStage::YUV422P);
+            break;
+          case de265_chroma_444:
+            aStage.SetImageFormat(DecodeStage::YUV444P);
+            break;
+          default:
+            break;
+        }
+        aStage.SetYUVColorSpace(b.mYUVColorSpace);
+        aStage.SetColorRange(b.mColorRange);
+        aStage.SetColorDepth(b.mColorDepth);
+        aStage.SetStartTimeAndEndTime(meta.mTime.ToMicroseconds(),
+                                      (meta.mTime + meta.mDuration).ToMicroseconds());
+      });
+
+  if (bpp != 8 && m8bpcOutput) {
+    MediaResult rv = b.To8BitPerChannel(m8bpcRecycleBin);
+    if (NS_FAILED(rv.Code())) {
+      return Err(rv);
+    }
+  }
+
+  return VideoData::CreateAndCopyData(
+      mInfo, mImageContainer, meta.mOffset, meta.mTime, meta.mDuration, b,
+      meta.mKeyframe, meta.mTimecode, mInfo.ScaledImageRect(width, height),
+      mImageAllocator);
+}
+
+MediaResult HEVCDecoder::DrainReadyPictures(DecodedData& aResults,
+                                            size_t* aOutDrainedCount) {
+  size_t drained = 0;
+  while (const de265_image* img = de265_peek_next_picture(mContext)) {
+    Result<already_AddRefed<VideoData>, MediaResult> r = ConstructImage(img);
+    de265_release_next_picture(mContext);
+    drained++;
+    if (r.isOk()) {
+      aResults.AppendElement(r.unwrap());
+    } else {
+      MediaResult err = r.unwrapErr();
+      if (NS_FAILED(err.Code())) {
+        if (aOutDrainedCount) {
+          *aOutDrainedCount = drained;
+        }
+        return err;
+      }
+    }
+  }
+  if (aOutDrainedCount) {
+    *aOutDrainedCount = drained;
+  }
+  return NS_OK;
+}
+
+MediaResult HEVCDecoder::DecodeAvailablePictures(DecodedData& aResults) {
+  int more = 1;
+  while (more) {
+    de265_error err = de265_decode(mContext, &more);
+    size_t drained = 0;
+    MediaResult drainRv = DrainReadyPictures(aResults, &drained);
+    if (NS_FAILED(drainRv)) {
+      return drainRv;
+    }
+
+    if (err == DE265_OK) {
+      continue;
+    }
+    if (err == DE265_ERROR_IMAGE_BUFFER_FULL) {
+      if (drained == 0) {
+        return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+                           RESULT_DETAIL("libde265 DPB full with no output"));
+      }
+      more = 1;
+      continue;
+    }
+    if (err == DE265_ERROR_WAITING_FOR_INPUT_DATA) {
+      break;
+    }
+    if (!de265_isOK(err)) {
+      LOG("libde265 decode error: {} ({})", de265_get_error_text(err),
+          static_cast<int>(err));
+      return MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+                         RESULT_DETAIL("libde265 decode error: %s",
+                                       de265_get_error_text(err)));
+    }
+  }
+  return NS_OK;
+}
+
+RefPtr<MediaDataDecoder::DecodePromise> HEVCDecoder::ProcessDecode(
+    MediaRawData* aSample) {
+  AUTO_PROFILER_LABEL("HEVCDecoder::ProcessDecode", MEDIA_PLAYBACK);
+  MOZ_ASSERT(mTaskQueue->IsCurrentThreadIn());
+  MOZ_ASSERT(aSample);
+
+  if (!mContext) {
+    return DecodePromise::CreateAndReject(
+        MediaResult(NS_ERROR_DOM_MEDIA_FATAL_ERR,
+                    RESULT_DETAIL("HEVCDecoder not initialized")),
+        __func__);
+  }
+
+  MediaRawData* sample = aSample;
+  RefPtr<MediaRawData> convertedSample;
+  if (AnnexB::IsHVCC(aSample)) {
+    convertedSample = aSample->Clone();
+    if (!convertedSample) {
+      return DecodePromise::CreateAndReject(
+          MediaResult(NS_ERROR_OUT_OF_MEMORY,
+                      RESULT_DETAIL("HEVCDecoder sample clone failed")),
+          __func__);
+    }
+    auto convRes = AnnexB::ConvertHVCCSampleToAnnexB(
+        convertedSample.get(), convertedSample->mKeyframe);
+    if (convRes.isErr()) {
+      return DecodePromise::CreateAndReject(
+          MediaResult(convRes.unwrapErr(),
+                      RESULT_DETAIL("HEVCDecoder ConvertHVCCSampleToAnnexB")),
+          __func__);
+    }
+    sample = convertedSample.get();
+  }
+
+  MediaInfoFlag flag = MediaInfoFlag::None;
+  flag |= (sample->mKeyframe ? MediaInfoFlag::KeyFrame
+                             : MediaInfoFlag::NonKeyFrame);
+  flag |= MediaInfoFlag::SoftwareDecoding;
+  flag |= MediaInfoFlag::VIDEO_HEVC;
+  mTrackingId.apply([&](const auto& aId) {
+    mPerformanceRecorder.Start(sample->mTimecode.ToMicroseconds(),
+                               "HEVCDecoder"_ns, aId, flag);
+  });
+
+  if (sample->Size() > 0) {
+    const uint64_t seq = ++mFrameSeq;
+    FrameMeta meta{sample->mOffset, sample->mTime, sample->mDuration,
+                   sample->mTimecode, sample->mKeyframe};
+    mPendingMeta[seq] = meta;
+    mLastMeta = meta;
+
+    if (mPendingMeta.size() > 128) {
+      const uint64_t cutoff = seq > 128 ? seq - 128 : 0;
+      for (auto it = mPendingMeta.begin(); it != mPendingMeta.end();) {
+        if (it->first < cutoff) {
+          it = mPendingMeta.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+
+    de265_error pushErr = de265_push_data(
+        mContext, sample->Data(), static_cast<int>(sample->Size()),
+        sample->mTime.ToMicroseconds(),
+        reinterpret_cast<void*>(static_cast<uintptr_t>(seq)));
+    if (pushErr != DE265_OK) {
+      return DecodePromise::CreateAndReject(
+          MediaResult(NS_ERROR_DOM_MEDIA_DECODE_ERR,
+                      RESULT_DETAIL("libde265 push_data failed: %s",
+                                    de265_get_error_text(pushErr))),
+          __func__);
+    }
+    de265_push_end_of_frame(mContext);
+  }
+
+  DecodedData results;
+  MediaResult rv = DecodeAvailablePictures(results);
+  if (NS_FAILED(rv)) {
+    return DecodePromise::CreateAndReject(std::move(rv), __func__);
+  }
+
+  return DecodePromise::CreateAndResolve(std::move(results), __func__);
+}
+
+RefPtr<MediaDataDecoder::DecodePromise> HEVCDecoder::Drain() {
+  RefPtr<HEVCDecoder> self = this;
+  return InvokeAsync(mTaskQueue, __func__, [self, this]() {
+    AUTO_PROFILER_LABEL("HEVCDecoder::Drain", MEDIA_PLAYBACK);
+    DecodedData results;
+    if (!mContext) {
+      return DecodePromise::CreateAndResolve(std::move(results), __func__);
+    }
+    de265_flush_data(mContext);
+    MediaResult rv = DecodeAvailablePictures(results);
+    if (NS_FAILED(rv)) {
+      return DecodePromise::CreateAndReject(std::move(rv), __func__);
+    }
+    return DecodePromise::CreateAndResolve(std::move(results), __func__);
+  });
+}
+
+RefPtr<MediaDataDecoder::FlushPromise> HEVCDecoder::Flush() {
+  RefPtr<HEVCDecoder> self = this;
+  return InvokeAsync(mTaskQueue, __func__, [self, this]() {
+    AUTO_PROFILER_LABEL("HEVCDecoder::Flush", MEDIA_PLAYBACK);
+    if (mContext) {
+      de265_reset(mContext);
+      PushExtraDataIfPresent();
+    }
+    mPendingMeta.clear();
+    mPerformanceRecorder.Record(std::numeric_limits<int64_t>::max());
+    return FlushPromise::CreateAndResolve(true, __func__);
+  });
+}
+
+RefPtr<ShutdownPromise> HEVCDecoder::Shutdown() {
+  RefPtr<HEVCDecoder> self = this;
+  return InvokeAsync(mTaskQueue, __func__, [self]() {
+    AUTO_PROFILER_LABEL("HEVCDecoder::Shutdown", MEDIA_PLAYBACK);
+    if (self->mContext) {
+      de265_free_decoder(self->mContext);
+      self->mContext = nullptr;
+    }
+    self->mPendingMeta.clear();
+    return self->mTaskQueue->BeginShutdown();
+  });
+}
+
+}  // namespace mozilla
+#undef LOG
+"""
+
+
+def patch_hevc_software_decoder(
+    firefox_dir: Path, dry_run: bool, libde265_tarball: Path | None = None
+) -> list[str]:
+    """
+    Step 32 — Full HEVC (H.265) codec support (playback & streaming) on Windows 7 SP1 x64:
+      1. Stage decoder-only libde265 v1.1.3 (pure C++11 + runtime-dispatched SSE4.1,
+         zero Win8+/Win10+ APIs) into `dom/media/platforms/agnostic/libde265/`.
+      2. Install `dom/media/platforms/agnostic/HEVCDecoder.{h,cpp}` (multi-threaded
+         8/10/12-bit 4:2:0/4:2:2/4:4:4 Annex-B + HVCC decoder with B-frame PTS tracking).
+      3. Wire `HEVCDecoder` into `dom/media/platforms/moz.build` and
+         `dom/media/platforms/agnostic/AgnosticDecoderModule.cpp` (active in RDD & default
+         processes; hardware WMF DXVA remains prioritized first when present on Win10/11).
+      4. Allow RDD software HEVC reporting on `XP_WIN` in `RemoteMediaManagerChild.cpp`,
+         remove the hardware-only assumption in `HEVCChangeMonitor::IsHardwareAccelerated`,
+         and enable WebCodecs H.265 on Windows in `WebCodecsUtils.cpp`.
+    """
+    touched: list[str] = []
+
+    def _patch_text_file(path: Path, replacements: list[tuple[str, str]], marker: str) -> None:
+        if not path.is_file():
+            return
+        orig = path.read_text(encoding="utf-8", errors="replace")
+        if marker in orig:
+            return
+        patched = orig
+        for old, new in replacements:
+            if old not in patched:
+                raise RuntimeError(
+                    f"[konfox-hevc] Expected anchor not found in {path.relative_to(firefox_dir)}:\n{old[:240]}"
+                )
+            patched = patched.replace(old, new, 1)
+        if patched != orig:
+            if not dry_run:
+                path.write_text(patched, encoding="utf-8")
+            touched.append(path.relative_to(firefox_dir).as_posix())
+
+    # 1. Stage libde265 decoder library (only when dom/media/platforms exists)
+    platforms_dir = firefox_dir / "dom/media/platforms"
+    if platforms_dir.is_dir():
+        import importlib.util
+
+        setup_path = Path(__file__).resolve().parent / "setup_libde265.py"
+        spec = importlib.util.spec_from_file_location("konfox_setup_libde265", setup_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        touched.extend(
+            mod.setup_libde265(firefox_dir, dry_run=dry_run, tarball=libde265_tarball)
+        )
+
+        # 2. Write HEVCDecoder.h and HEVCDecoder.cpp
+        for rel, content in (
+            ("dom/media/platforms/agnostic/HEVCDecoder.h", _HEVC_DECODER_H),
+            ("dom/media/platforms/agnostic/HEVCDecoder.cpp", _HEVC_DECODER_CPP),
+        ):
+            dst = firefox_dir / rel
+            if not dst.is_file() or dst.read_text(encoding="utf-8", errors="replace") != content:
+                if not dry_run:
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(content, encoding="utf-8")
+                touched.append(rel)
+
+    # 3. Wire libde265 + HEVCDecoder into dom/media/platforms/moz.build
+    _patch_text_file(
+        firefox_dir / "dom/media/platforms/moz.build",
+        [
+            (
+                'DIRS += ["agnostic/bytestreams", "agnostic/eme", "agnostic/gmp", "omx"]',
+                'DIRS += ["agnostic/bytestreams", "agnostic/eme", "agnostic/gmp", "agnostic/libde265", "omx"]',
+            ),
+            (
+                'EXPORTS += [\n'
+                '    "agnostic/AOMDecoder.h",\n'
+                '    "agnostic/DAV1DDecoder.h",\n'
+                ']\n'
+                'UNIFIED_SOURCES += [\n'
+                '    "agnostic/AOMDecoder.cpp",\n'
+                '    "agnostic/DAV1DDecoder.cpp",\n'
+                ']',
+                'EXPORTS += [\n'
+                '    "agnostic/AOMDecoder.h",\n'
+                '    "agnostic/DAV1DDecoder.h",\n'
+                '    "agnostic/HEVCDecoder.h",\n'
+                ']\n'
+                'UNIFIED_SOURCES += [\n'
+                '    "agnostic/AOMDecoder.cpp",\n'
+                '    "agnostic/DAV1DDecoder.cpp",\n'
+                ']\n'
+                '# [Könfox] Built-in HEVC (H.265) software decoder via libde265\n'
+                'SOURCES += [\n'
+                '    "agnostic/HEVCDecoder.cpp",\n'
+                ']\n'
+                'LOCAL_INCLUDES += [\n'
+                '    "/dom/media/platforms/agnostic/libde265",\n'
+                ']\n'
+                'DEFINES["LIBDE265_STATIC_BUILD"] = True',
+            ),
+        ],
+        marker="[Könfox] Built-in HEVC (H.265) software decoder via libde265",
+    )
+
+    # 4. Wire HEVCDecoder into AgnosticDecoderModule.cpp
+    _patch_text_file(
+        firefox_dir / "dom/media/platforms/agnostic/AgnosticDecoderModule.cpp",
+        [
+            (
+                '#include "DAV1DDecoder.h"\n'
+                '#include "VPXDecoder.h"',
+                '#include "DAV1DDecoder.h"\n'
+                '#include "HEVCDecoder.h"\n'
+                '#include "MP4Decoder.h"\n'
+                '#include "VPXDecoder.h"',
+            ),
+            (
+                "enum class DecoderType {\n"
+                "  AV1,\n"
+                "  VPX,\n"
+                "};",
+                "enum class DecoderType {\n"
+                "  AV1,\n"
+                "  VPX,\n"
+                "  HEVC,\n"
+                "};",
+            ),
+            (
+                "static bool IsAvailableInDefault(DecoderType type) {\n"
+                "  switch (type) {\n"
+                "    case DecoderType::AV1:\n"
+                "      return StaticPrefs::media_av1_enabled();\n"
+                "    case DecoderType::VPX:\n"
+                "      return true;",
+                "static bool IsAvailableInDefault(DecoderType type) {\n"
+                "  switch (type) {\n"
+                "    case DecoderType::AV1:\n"
+                "      return StaticPrefs::media_av1_enabled();\n"
+                "    case DecoderType::VPX:\n"
+                "      return true;\n"
+                "    case DecoderType::HEVC:\n"
+                "      return StaticPrefs::media_hevc_enabled();",
+            ),
+            (
+                "static bool IsAvailableInRdd(DecoderType type) {\n"
+                "  switch (type) {\n"
+                "    case DecoderType::AV1:\n"
+                "      return StaticPrefs::media_av1_enabled();\n"
+                "    case DecoderType::VPX:\n"
+                "      return StaticPrefs::media_rdd_vpx_enabled();",
+                "static bool IsAvailableInRdd(DecoderType type) {\n"
+                "  switch (type) {\n"
+                "    case DecoderType::AV1:\n"
+                "      return StaticPrefs::media_av1_enabled();\n"
+                "    case DecoderType::VPX:\n"
+                "      return StaticPrefs::media_rdd_vpx_enabled();\n"
+                "    case DecoderType::HEVC:\n"
+                "      return StaticPrefs::media_hevc_enabled();",
+            ),
+            (
+                "      (AOMDecoder::IsAV1(mimeType) && IsAvailable(DecoderType::AV1)) ||\n"
+                "      (VPXDecoder::IsVPX(mimeType) && IsAvailable(DecoderType::VPX));",
+                "      (AOMDecoder::IsAV1(mimeType) && IsAvailable(DecoderType::AV1)) ||\n"
+                "      (VPXDecoder::IsVPX(mimeType) && IsAvailable(DecoderType::VPX)) ||\n"
+                "      (MP4Decoder::IsHEVC(mimeType) && IsAvailable(DecoderType::HEVC));",
+            ),
+            (
+                "  if (VPXDecoder::IsVPX(aParams.mConfig.mMimeType)) {\n"
+                "    m = new VPXDecoder(aParams);\n"
+                "  }",
+                "  if (VPXDecoder::IsVPX(aParams.mConfig.mMimeType)) {\n"
+                "    m = new VPXDecoder(aParams);\n"
+                "  }\n"
+                "  // [Könfox] Built-in HEVC (H.265) software decoder via libde265\n"
+                "  if (StaticPrefs::media_hevc_enabled() &&\n"
+                "      (!StaticPrefs::media_rdd_process_enabled() || XRE_IsRDDProcess()) &&\n"
+                "      MP4Decoder::IsHEVC(aParams.mConfig.mMimeType)) {\n"
+                "    m = new HEVCDecoder(aParams);\n"
+                "  }",
+            ),
+        ],
+        marker="[Könfox] Built-in HEVC (H.265) software decoder via libde265",
+    )
+
+    # 5. Report RDD software HEVC support on Windows before RDD finishes startup
+    _patch_text_file(
+        firefox_dir / "dom/media/ipc/RemoteMediaManagerChild.cpp",
+        [
+            (
+                "#if defined(XP_WIN)\n"
+                "        if (aLocation == RemoteMediaIn::UtilityProcess_MFMediaEngineCDM ||\n"
+                "            aLocation == RemoteMediaIn::GpuProcess) {\n"
+                "          // No software support in most cases for HEVC so guess hardware.\n"
+                "          return {media::DecodeSupport::HardwareDecode};\n"
+                "        }\n"
+                "        return {};\n"
+                "#else",
+                "#if defined(XP_WIN)\n"
+                "        if (aLocation == RemoteMediaIn::UtilityProcess_MFMediaEngineCDM ||\n"
+                "            aLocation == RemoteMediaIn::GpuProcess) {\n"
+                "          // No software support in most cases for HEVC so guess hardware.\n"
+                "          return {media::DecodeSupport::HardwareDecode};\n"
+                "        }\n"
+                "        // [Könfox] RDD hosts our built-in libde265 HEVC software decoder.\n"
+                "        if (aLocation == RemoteMediaIn::RddProcess &&\n"
+                "            trackSupport.contains(TrackSupport::DecodeVideo)) {\n"
+                "          return {media::DecodeSupport::SoftwareDecode};\n"
+                "        }\n"
+                "        return {};\n"
+                "#else",
+            ),
+        ],
+        marker="[Könfox] RDD hosts our built-in libde265 HEVC software decoder.",
+    )
+
+    # 6. Do not hardcode HEVCChangeMonitor::IsHardwareAccelerated() == true before decoder init
+    _patch_text_file(
+        firefox_dir / "dom/media/platforms/wrappers/MediaChangeMonitor.cpp",
+        [
+            (
+                "  bool IsHardwareAccelerated(nsACString& aFailureReason) const override {\n"
+                "    // We only support HEVC via hardware decoding.\n"
+                "    return true;\n"
+                "  }",
+                "  bool IsHardwareAccelerated(nsACString& aFailureReason) const override {\n"
+                "    // [Könfox] HEVC supports both hardware (WMF) and software (libde265) decoding.\n"
+                "    return false;\n"
+                "  }",
+            ),
+        ],
+        marker="[Könfox] HEVC supports both hardware (WMF) and software (libde265) decoding.",
+    )
+
+    # 7. Enable WebCodecs H.265 decoding on Windows as well as macOS/Linux
+    _patch_text_file(
+        firefox_dir / "dom/media/webcodecs/WebCodecsUtils.cpp",
+        [
+            (
+                "bool IsOnLinux() {\n"
+                "#if defined(XP_LINUX)\n"
+                "  return true;\n"
+                "#else\n"
+                "  return false;\n"
+                "#endif\n"
+                "}",
+                "bool IsOnLinux() {\n"
+                "#if defined(XP_LINUX)\n"
+                "  return true;\n"
+                "#else\n"
+                "  return false;\n"
+                "#endif\n"
+                "}\n"
+                "\n"
+                "bool IsOnWindows() {\n"
+                "#if defined(XP_WIN)\n"
+                "  return true;\n"
+                "#else\n"
+                "  return false;\n"
+                "#endif\n"
+                "}",
+            ),
+            (
+                "      // H265 is supported only on MacOS in Nightly for now.\n"
+                "      return StaticPrefs::dom_media_webcodecs_h265_enabled() &&\n"
+                "             StaticPrefs::media_hevc_enabled() && (IsOnMacOS() || IsOnLinux());",
+                "      // [Könfox] Enable WebCodecs H265 on Windows via built-in libde265 decoder.\n"
+                "      return StaticPrefs::dom_media_webcodecs_h265_enabled() &&\n"
+                "             StaticPrefs::media_hevc_enabled() &&\n"
+                "             (IsOnMacOS() || IsOnLinux() || IsOnWindows());",
+            ),
+        ],
+        marker="[Könfox] Enable WebCodecs H265 on Windows via built-in libde265 decoder.",
+    )
+
     return touched
 
 
@@ -6030,7 +6868,8 @@ def main() -> int:
         ("Own AppData\\Konfox dir, Win7 launcher guard & complete telemetry removal", lambda: patch_konfox_profile_launcher_and_telemetry(args.firefox_dir, args.dry_run)),
         ("Settings & UI cleanup (remove sponsors/support/newsletter/data-collection/more-from-project, Könfox default-browser & icon picker)", lambda: patch_konfox_settings_and_ui_cleanup(args.firefox_dir, args.dry_run)),
         ("Company/Publisher -> Könfox Project & About Könfox Nightly copy/links cleanup", lambda: patch_konfox_company_and_about_dialog(args.firefox_dir, args.dry_run)),
-        ("Tab Groups Könfox icon, hide Report Broken Site, PID-only tab hover & AMO Firefox UA compat", lambda: patch_konfox_ux_and_amo_compat(args.firefox_dir, args.dry_run)),
+        ("Tab Groups Könfox icon, hide Report Broken Site & Share Ideas, URL+PID tab hover & unified UA", lambda: patch_konfox_ux_and_amo_compat(args.firefox_dir, args.dry_run)),
+        ("HEVC (H.265) software decoder (libde265) for playback & streaming", lambda: patch_hevc_software_decoder(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()

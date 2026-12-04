@@ -411,6 +411,9 @@ _EXTRA_MASCOT_SVGS = (
     "browser/themes/shared/addons/extensions-panel-empty-onboarding.svg",
     "browser/themes/shared/addons/extensions-panel-empty.svg",
     "browser/themes/shared/illustrations/tab-groups.svg",
+    "toolkit/themes/shared/illustrations/no-connection.svg",
+    "toolkit/themes/shared/illustrations/security-error.svg",
+    "toolkit/themes/shared/illustrations/error-malformed-url.svg",
 )
 
 

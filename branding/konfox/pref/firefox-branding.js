@@ -165,9 +165,11 @@ pref("browser.urlbar.suggest.quicksuggest.sponsored", false);
 pref("browser.preferences.moreFromMozilla", false);
 
 // ---------------------------------------------------------------------------
-// Könfox: Unified Firefox+Konfox UA ("Firefox/<ver> Konfox/<ver>") & tab hover
+// Könfox: Unified Firefox+Konfox UA, URL+PID tab hover & HEVC (H.265) codec
 // ---------------------------------------------------------------------------
 pref("general.useragent.compatMode.firefox", true);
 pref("browser.tabs.hoverPreview.showThumbnails", true);
 pref("browser.tabs.tooltipsShowPidAndActiveness", true);
+pref("media.hevc.enabled", true);
+pref("dom.media.webcodecs.h265.enabled", true);
 
