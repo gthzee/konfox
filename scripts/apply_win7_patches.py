@@ -6379,7 +6379,9 @@ RefPtr<MediaDataDecoder::DecodePromise> HEVCDecoder::ProcessDecode(
 
   MediaRawData* sample = aSample;
   RefPtr<MediaRawData> convertedSample;
-  if (AnnexB::IsHVCC(aSample)) {
+  const bool payloadIsAnnexB = AnnexB::IsAnnexB(
+      Span<const uint8_t>(aSample->Data(), aSample->Size()));
+  if (!payloadIsAnnexB && AnnexB::IsHVCC(aSample)) {
     convertedSample = aSample->Clone();
     if (!convertedSample) {
       return DecodePromise::CreateAndReject(
