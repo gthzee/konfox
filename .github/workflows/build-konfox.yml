@@ -331,7 +331,7 @@ jobs:
           name: "Könfox Nightly (Win7 SP1 x64) — Build #${{ github.run_number }}"
           prerelease: true
           body: |
-            Automated Linux -> Windows 7 SP1 x64 cross-compile of **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
+            **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
 
             - PE Subsystem version: **6.01 (Windows 7 SP1)**
             - Windows content sandbox: **Enabled**
