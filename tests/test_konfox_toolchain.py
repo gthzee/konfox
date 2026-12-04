@@ -2344,6 +2344,96 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn("dom/media/webcodecs/WebCodecsUtils.cpp", t32)
             ast.parse((ff / "dom/media/platforms/moz.build").read_text(encoding="utf-8"))
             self.assertEqual(apply_win7_patches.patch_hevc_software_decoder(ff, False), [])
+            self.assertIn(
+                "static bool IsOnWindows()",
+                (ff / "dom/media/webcodecs/WebCodecsUtils.cpp").read_text(encoding="utf-8"),
+            )
+
+            # Strict Mozilla mozbuild sandbox verification (obsolete CONFIG keys,
+            # StrictOrderingOnAppendList with key=str.lower, unique object basenames,
+            # SOURCES[f].flags membership, and FINAL_LIBRARY).
+            class _StrictSortedList(list):
+                def __iadd__(self, other):
+                    lst = list(other)
+                    srtd = sorted(lst, key=str.lower)
+                    if srtd != lst:
+                        raise AssertionError(
+                            f"moz.build list is not sorted (key=str.lower): {lst} != {srtd}"
+                        )
+                    super().extend(lst)
+                    return self
+
+            class _FlagsObj:
+                def __init__(self):
+                    self.flags = []
+
+            class _StrictSources(_StrictSortedList):
+                def __init__(self):
+                    super().__init__()
+                    self._flags = {}
+
+                def __getitem__(self, name):
+                    if name not in self:
+                        raise KeyError(f"File not in SOURCES: {name!r}")
+                    return self._flags.setdefault(name, _FlagsObj())
+
+            class _HierarchicalExports(_StrictSortedList):
+                def __init__(self):
+                    super().__init__()
+                    self._subs = {}
+
+                def __getattr__(self, name):
+                    return self._subs.setdefault(name, _HierarchicalExports())
+
+                def __setattr__(self, name, val):
+                    if name.startswith("_"):
+                        super().__setattr__(name, val)
+                    else:
+                        self._subs[name] = val
+
+            class _StrictConfig(dict):
+                def __getitem__(self, key):
+                    if key == "CPU_ARCH":
+                        raise RuntimeError("CPU_ARCH is obsolete. Use TARGET_CPU instead.")
+                    return self.get(key)
+
+            def _exec_mozbuild(mb_path: Path):
+                ns = {
+                    "CONFIG": _StrictConfig({
+                        "OS_TARGET": "WINNT",
+                        "OS_ARCH": "WINNT",
+                        "TARGET_CPU": "x86_64",
+                        "CC_TYPE": "clang-cl",
+                    }),
+                    "DEFINES": {},
+                    "EXPORTS": _HierarchicalExports(),
+                    "LOCAL_INCLUDES": [],
+                    "DIRS": [],
+                    "SOURCES": _StrictSources(),
+                    "UNIFIED_SOURCES": _StrictSources(),
+                    "CFLAGS": [],
+                    "CXXFLAGS": [],
+                    "FINAL_LIBRARY": None,
+                    "AllowCompilerWarnings": lambda: None,
+                }
+                exec(compile(mb_path.read_text(encoding="utf-8"), str(mb_path), "exec"), ns, ns)
+                return ns
+
+            ns_plat = _exec_mozbuild(ff / "dom/media/platforms/moz.build")
+            self.assertIn("agnostic/libde265", ns_plat["DIRS"])
+            self.assertIn("agnostic/HEVCDecoder.cpp", ns_plat["SOURCES"])
+            self.assertIn("agnostic/HEVCDecoder.h", ns_plat["EXPORTS"])
+
+            ns_lib = _exec_mozbuild(lib_dir / "moz.build")
+            self.assertEqual(ns_lib["FINAL_LIBRARY"], "xul")
+            self.assertEqual(len(ns_lib["SOURCES"]), 40)
+            obj_stems = [Path(s).stem for s in ns_lib["SOURCES"]]
+            self.assertEqual(len(obj_stems), len(set(obj_stems)))
+            self.assertEqual(len(ns_lib["SOURCES"]._flags), 4)
+            self.assertEqual(
+                list(ns_lib["EXPORTS"]._subs["libde265"]),
+                ["libde265/de265-version.h", "libde265/de265.h"],
+            )
 
 
 if __name__ == "__main__":

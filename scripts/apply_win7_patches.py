@@ -6292,7 +6292,7 @@ Result<already_AddRefed<VideoData>, MediaResult> HEVCDecoder::ConstructImage(
       });
 
   if (bpp != 8 && m8bpcOutput) {
-    MediaResult rv = b.To8BitPerChannel(m8bpcRecycleBin);
+    MediaResult rv = b.To8BitPerChannel(m8bpcRecycleBin.get());
     if (NS_FAILED(rv.Code())) {
       return Err(rv);
     }
@@ -6748,7 +6748,7 @@ def patch_hevc_software_decoder(
                 "#endif\n"
                 "}\n"
                 "\n"
-                "bool IsOnWindows() {\n"
+                "static bool IsOnWindows() {\n"
                 "#if defined(XP_WIN)\n"
                 "  return true;\n"
                 "#else\n"

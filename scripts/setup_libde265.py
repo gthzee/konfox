@@ -157,10 +157,19 @@ def _generate_version_h() -> str:
 
 
 def _generate_moz_build() -> str:
-    core_lines = "\n".join(f'    "{s}",' for s in CORE_SOURCES)
-    x86_plain_lines = "\n".join(f'        "{s}",' for s in X86_PLAIN_SOURCES)
-    x86_sse_lines = "\n".join(f'        "{s}",' for s in X86_SSE41_SOURCES)
-    win32_lines = "\n".join(f'        "{s}",' for s in WIN32_EXTRA_SOURCES)
+    core_sorted = sorted(CORE_SOURCES, key=str.lower)
+    x86_all_sorted = sorted(X86_PLAIN_SOURCES + X86_SSE41_SOURCES, key=str.lower)
+    x86_sse_sorted = sorted(X86_SSE41_SOURCES, key=str.lower)
+    win32_sorted = sorted(WIN32_EXTRA_SOURCES, key=str.lower)
+    exports_sorted = sorted(
+        ["libde265/de265-version.h", "libde265/de265.h"], key=str.lower
+    )
+
+    core_lines = "\n".join(f'    "{s}",' for s in core_sorted)
+    x86_all_lines = "\n".join(f'        "{s}",' for s in x86_all_sorted)
+    x86_sse_lines = "\n".join(f'        "{s}",' for s in x86_sse_sorted)
+    win32_lines = "\n".join(f'        "{s}",' for s in win32_sorted)
+    export_lines = "\n".join(f'    "{s}",' for s in exports_sorted)
     return f"""# This Source Code Form is subject to the terms of the Mozilla Public
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
@@ -175,6 +184,10 @@ DEFINES["LIBDE265_STATIC_BUILD"] = True
 DEFINES["NOMINMAX"] = True
 DEFINES["WIN32_LEAN_AND_MEAN"] = True
 
+EXPORTS.libde265 += [
+{export_lines}
+]
+
 LOCAL_INCLUDES += [
     ".",
     "libde265",
@@ -186,15 +199,14 @@ SOURCES += [
 {core_lines}
 ]
 
-if CONFIG["OS_ARCH"] == "WINNT":
+if CONFIG["OS_TARGET"] == "WINNT":
     SOURCES += [
 {win32_lines}
     ]
 
-if CONFIG["CPU_ARCH"] == "x86_64":
+if CONFIG["TARGET_CPU"] == "x86_64":
     SOURCES += [
-{x86_plain_lines}
-{x86_sse_lines}
+{x86_all_lines}
     ]
     for f in [
 {x86_sse_lines}
@@ -202,7 +214,7 @@ if CONFIG["CPU_ARCH"] == "x86_64":
         SOURCES[f].flags += ["-msse4.1"]
 
 if CONFIG["CC_TYPE"] in ("clang", "clang-cl", "gcc"):
-    _warn_flags = [
+    warn_flags = [
         "-Wno-sign-compare",
         "-Wno-unused-function",
         "-Wno-unused-variable",
@@ -211,8 +223,8 @@ if CONFIG["CC_TYPE"] in ("clang", "clang-cl", "gcc"):
         "-Wno-unreachable-code",
         "-Wno-implicit-fallthrough",
     ]
-    CFLAGS += _warn_flags
-    CXXFLAGS += _warn_flags
+    CFLAGS += warn_flags
+    CXXFLAGS += warn_flags
 
 FINAL_LIBRARY = "xul"
 """
