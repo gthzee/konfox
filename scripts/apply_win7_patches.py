@@ -6379,6 +6379,13 @@ RefPtr<MediaDataDecoder::DecodePromise> HEVCDecoder::ProcessDecode(
 
   MediaRawData* sample = aSample;
   RefPtr<MediaRawData> convertedSample;
+  // [Könfox fix] MediaChangeMonitor::PrepareSample already converts HVCC samples
+  // to AnnexB because NeedsConversion() == kNeedAnnexB. AnnexB::IsHVCC() only
+  // inspects mExtraData (still hvcC), so it returns true even when the payload is
+  // already AnnexB. Converting a second time parses AnnexB start codes as NAL
+  // lengths and rejects with NS_ERROR_UNEXPECTED (0x8000ffff), breaking all MP4
+  // HEVC playback. Only convert when the payload is genuinely HVCC-framed
+  // (e.g. a WebCodecs path that bypasses MediaChangeMonitor).
   const bool payloadIsAnnexB = AnnexB::IsAnnexB(
       Span<const uint8_t>(aSample->Data(), aSample->Size()));
   if (!payloadIsAnnexB && AnnexB::IsHVCC(aSample)) {
@@ -6774,6 +6781,339 @@ def patch_hevc_software_decoder(
     return touched
 
 
+def patch_ac3_eac3_audio_decoder(firefox_dir: Path, dry_run: bool) -> list[str]:
+    """
+    Step 33 — AC-3 (Dolby Digital) / E-AC-3 (Dolby Digital Plus) audio decoding
+    on Windows 7 SP1 x64 (and all platforms), where the OS Media Foundation
+    backend ships no Dolby MFT. The whole chain is wired:
+
+      1. Stage FFmpeg n9.0.1 C-only AC-3/E-AC-3 decoder TUs into media/ffvpx
+         (scripts/setup_ffvpx_ac3.py; x86-asm DSP init calls neutralized).
+      2. Enable CONFIG_AC3_DECODER / CONFIG_EAC3_DECODER / CONFIG_AC3_PARSER via
+         config_override.h (included by both config.h and config_components.h,
+         so it reaches every platform and audio-only/audio+video build).
+      3. Register ff_ac3_decoder / ff_eac3_decoder in codec_list.c and
+         ff_ac3_parser in parser_list.c.
+      4. Add the decoder + DSP + avutil support TUs to both moz.build files and
+         export the five new libavutil symbols (av_bessel_i0,
+         av_channel_layout_index_from_channel, av_downmix_info_update_side_data,
+         av_lfg_init, av_lfg_init_from_data) across the mozavutil/mozavcodec
+         shared-library boundary.
+      5. Teach the Gecko MP4 pipeline the new codecs: mp4parse/mp4parse_capi
+         demuxer (dac3/dec3 parsing), DecoderData MIME mapping, FFmpegAudioDecoder
+         codec-id mapping, and MP4Decoder::GetTracksInfo codec strings for
+         canPlayType()/MSE.
+
+    The AC-3/E-AC-3 decoders are LGPL-2.1+ and use ffvpx's existing av_tx
+    (AV_TX_FLOAT_MDCT) framework, crc, frame, mem and channel_layout code.
+    """
+    touched: list[str] = []
+    MARKER = "[Könfox] AC-3/E-AC-3"
+
+    def _patch_text_file(path: Path, replacements: list[tuple[str, str]], marker: str) -> None:
+        if not path.is_file():
+            return
+        orig = path.read_text(encoding="utf-8", errors="replace")
+        if marker in orig:
+            return
+        patched = orig
+        for old, new in replacements:
+            if old not in patched:
+                raise RuntimeError(
+                    f"[konfox-ac3] Expected anchor not found in {path.relative_to(firefox_dir)}:\n{old[:240]}"
+                )
+            patched = patched.replace(old, new, 1)
+        if patched != orig:
+            if not dry_run:
+                path.write_text(patched, encoding="utf-8")
+            touched.append(path.relative_to(firefox_dir).as_posix())
+
+    ffvpx_dir = firefox_dir / "media/ffvpx"
+
+    # 1. Stage the vendored FFmpeg C sources (only when media/ffvpx exists).
+    if ffvpx_dir.is_dir():
+        import importlib.util
+
+        setup_path = Path(__file__).resolve().parent / "setup_ffvpx_ac3.py"
+        spec = importlib.util.spec_from_file_location("konfox_setup_ffvpx_ac3", setup_path)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        touched.extend(mod.setup_ffvpx_ac3(firefox_dir, dry_run=dry_run))
+
+    # 2. config_override.h — single injection point for all platforms/builds.
+    _patch_text_file(
+        ffvpx_dir / "config_override.h",
+        [
+            (
+                "#define CONFIG_H264_MEDIACODEC_DECODER_EXTRADATA 0\n"
+                "#define CONFIG_HEVC_MEDIACODEC_DECODER_EXTRADATA 0\n",
+                "#define CONFIG_H264_MEDIACODEC_DECODER_EXTRADATA 0\n"
+                "#define CONFIG_HEVC_MEDIACODEC_DECODER_EXTRADATA 0\n"
+                "\n"
+                "/* [Könfox] AC-3/E-AC-3 audio decoder (C-only, no x86 asm).\n"
+                " * config_override.h is included by both config.h and\n"
+                " * config_components.h, so these switches reach every ffvpx\n"
+                " * translation unit on all platforms and in both audio-only and\n"
+                " * audio+video builds. The DSP objects (ac3dsp/bswapdsp/fmtconvert)\n"
+                " * are added directly to moz.build SOURCES; their CONFIG_* gates\n"
+                " * are Makefile-only and never tested in C. */\n"
+                "#undef CONFIG_AC3_DECODER\n"
+                "#define CONFIG_AC3_DECODER 1\n"
+                "#undef CONFIG_EAC3_DECODER\n"
+                "#define CONFIG_EAC3_DECODER 1\n"
+                "#undef CONFIG_AC3_PARSER\n"
+                "#define CONFIG_AC3_PARSER 1\n",
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 3. codec_list.c — register the two decoders.
+    _patch_text_file(
+        ffvpx_dir / "libavcodec/codec_list.c",
+        [
+            (
+                "    NULL };",
+                "#if CONFIG_AC3_DECODER\n"
+                "    /* [Könfox] AC-3/E-AC-3 */\n"
+                "    &ff_ac3_decoder,\n"
+                "#endif\n"
+                "#if CONFIG_EAC3_DECODER\n"
+                "    &ff_eac3_decoder,\n"
+                "#endif\n"
+                "    NULL };",
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 4. parser_list.c — register the AC-3 parser.
+    _patch_text_file(
+        ffvpx_dir / "libavcodec/parser_list.c",
+        [
+            (
+                "    NULL };",
+                "#if CONFIG_AC3_PARSER\n"
+                "    /* [Könfox] AC-3/E-AC-3 */\n"
+                "    &ff_ac3_parser,\n"
+                "#endif\n"
+                "    NULL };",
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 5. libavcodec/moz.build — decoder + DSP sources (ac3dec.c/eac3dec.c are
+    #    #include'd by ac3dec_float.c, so they are deliberately NOT listed).
+    _patch_text_file(
+        ffvpx_dir / "libavcodec/moz.build",
+        [
+            (
+                "SOURCES += [\n    'adts_header.c',",
+                "SOURCES += [\n"
+                "    # [Könfox] AC-3/E-AC-3 audio decoder (C-only). ac3dec.c and\n"
+                "    # eac3dec.c are #include'd by the unity wrapper ac3dec_float.c.\n"
+                "    'aac_ac3_parser.c',\n"
+                "    'ac3.c',\n"
+                "    'ac3_channel_layout_tab.c',\n"
+                "    'ac3_parser.c',\n"
+                "    'ac3dec_data.c',\n"
+                "    'ac3dec_float.c',\n"
+                "    'ac3dsp.c',\n"
+                "    'ac3tab.c',\n"
+                "    'bswapdsp.c',\n"
+                "    'eac3_data.c',\n"
+                "    'fmtconvert.c',\n"
+                "    'kbdwin.c',\n"
+                "    'adts_header.c',",
+            ),
+            (
+                'SOURCE_HEADERS += [\n\t"adts_header.h",',
+                'SOURCE_HEADERS += [\n'
+                '\t"aac_ac3_parser.h",\n'
+                '\t"ac3.h",\n'
+                '\t"ac3_channel_layout_tab.h",\n'
+                '\t"ac3_parser.h",\n'
+                '\t"ac3_parser_internal.h",\n'
+                '\t"ac3dec.h",\n'
+                '\t"ac3dec_data.h",\n'
+                '\t"ac3defs.h",\n'
+                '\t"ac3dsp.h",\n'
+                '\t"ac3tab.h",\n'
+                '\t"bswapdsp.h",\n'
+                '\t"eac3_data.h",\n'
+                '\t"fmtconvert.h",\n'
+                '\t"kbdwin.h",\n'
+                '\t"adts_header.h",',
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 6. libavutil/moz.build — dither PRNG (lfg), MD5, downmix side-data.
+    _patch_text_file(
+        ffvpx_dir / "libavutil/moz.build",
+        [
+            (
+                "SOURCES += [\n    'avsscanf.c',",
+                "SOURCES += [\n"
+                "    # [Könfox] AC-3/E-AC-3 support: dither PRNG, MD5, downmix side-data.\n"
+                "    'downmix_info.c',\n"
+                "    'lfg.c',\n"
+                "    'md5.c',\n"
+                "    'avsscanf.c',",
+            ),
+            (
+                'SOURCE_HEADERS += [\n\t"adler32.h",',
+                'SOURCE_HEADERS += [\n'
+                '\t"downmix_info.h",\n'
+                '\t"lfg.h",\n'
+                '\t"md5.h",\n'
+                '\t"adler32.h",',
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 7. avutil.symbols — export the five new libavutil functions used across
+    #    the mozavutil -> mozavcodec shared-library boundary. (Plain symbol
+    #    list; no comment marker, so use a natural idempotency marker.)
+    _patch_text_file(
+        ffvpx_dir / "libavutil/avutil.symbols",
+        [
+            (
+                "ff_timecode_set_smpte",
+                "ff_timecode_set_smpte\n"
+                "av_bessel_i0\n"
+                "av_channel_layout_index_from_channel\n"
+                "av_downmix_info_update_side_data\n"
+                "av_lfg_init\n"
+                "av_lfg_init_from_data",
+            ),
+        ],
+        marker="av_lfg_init_from_data",
+    )
+
+    # 8. DecoderData.cpp — map the new mp4parse codec ids to audio MIME types.
+    #    The dac3/dec3 bytes flow to the decoder as extradata through the
+    #    existing generic AudioCodecSpecificBinaryBlob fallback.
+    _patch_text_file(
+        firefox_dir / "dom/media/mp4/DecoderData.cpp",
+        [
+            (
+                '    mMimeType = "audio/mpeg"_ns;\n'
+                "    // TODO(bug 1705812): parse the encoder delay values from the mp4.\n"
+                "    mCodecSpecificConfig = AudioCodecSpecificVariant{Mp3CodecSpecificData{}};\n"
+                "  }\n"
+                "\n"
+                "  mRate = aAudio->sample_info[0].sample_rate;",
+                '    mMimeType = "audio/mpeg"_ns;\n'
+                "    // TODO(bug 1705812): parse the encoder delay values from the mp4.\n"
+                "    mCodecSpecificConfig = AudioCodecSpecificVariant{Mp3CodecSpecificData{}};\n"
+                "  } else if (codecType == MP4PARSE_CODEC_AC3) {\n"
+                "    // [Könfox] AC-3/E-AC-3 (ATSC A/52). The dac3 config box is\n"
+                "    // forwarded as extradata via the generic binary-blob fallback\n"
+                "    // below; rate/channels come from sample_info[0], which the Rust\n"
+                "    // demuxer overrides with the real dac3 layout.\n"
+                '    mMimeType = "audio/ac3"_ns;\n'
+                "  } else if (codecType == MP4PARSE_CODEC_EC3) {\n"
+                "    // [Könfox] E-AC-3 (ATSC A/52B). The dec3 box is forwarded as extradata.\n"
+                '    mMimeType = "audio/eac3"_ns;\n'
+                "  }\n"
+                "\n"
+                "  mRate = aAudio->sample_info[0].sample_rate;",
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 9. FFmpegAudioDecoder.cpp — map audio MIME types to FFmpeg codec ids.
+    _patch_text_file(
+        firefox_dir / "dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp",
+        [
+            (
+                '  if (aMimeType.EqualsLiteral("audio/opus")) {\n'
+                "    return AV_CODEC_ID_OPUS;\n"
+                "  }",
+                '  if (aMimeType.EqualsLiteral("audio/opus")) {\n'
+                "    return AV_CODEC_ID_OPUS;\n"
+                "  }\n"
+                "  // [Könfox] AC-3/E-AC-3 audio via the ffvpx software decoder.\n"
+                '  if (aMimeType.EqualsLiteral("audio/ac3")) {\n'
+                "    return AV_CODEC_ID_AC3;\n"
+                "  }\n"
+                '  if (aMimeType.EqualsLiteral("audio/eac3")) {\n'
+                "    return AV_CODEC_ID_EAC3;\n"
+                "  }",
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 10. MP4Decoder.cpp — accept "ac-3"/"ec-3" codec strings in
+    #     GetTracksInfo so canPlayType()/MSE report support instead of
+    #     failing with "Unknown codec".
+    _patch_text_file(
+        firefox_dir / "dom/media/mp4/MP4Decoder.cpp",
+        [
+            (
+                '    if (codec.EqualsLiteral("mp3")) {\n'
+                "      tracks.AppendElement(\n"
+                "          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n"
+                '              "audio/mpeg"_ns, aType));\n'
+                "      continue;\n"
+                "    }",
+                '    if (codec.EqualsLiteral("mp3")) {\n'
+                "      tracks.AppendElement(\n"
+                "          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n"
+                '              "audio/mpeg"_ns, aType));\n'
+                "      continue;\n"
+                "    }\n"
+                '    // [Könfox] AC-3/E-AC-3 codec strings (canPlayType / MSE).\n'
+                '    if (codec.EqualsLiteral("ac-3")) {\n'
+                "      tracks.AppendElement(\n"
+                "          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n"
+                '              "audio/ac3"_ns, aType));\n'
+                "      continue;\n"
+                "    }\n"
+                '    if (codec.EqualsLiteral("ec-3")) {\n'
+                "      tracks.AppendElement(\n"
+                "          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n"
+                '              "audio/eac3"_ns, aType));\n'
+                "      continue;\n"
+                "    }",
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 11. Rust demuxer (mp4parse + mp4parse_capi): parse dac3/dec3, expose
+    #     AC3/EC3 codec types and override rate/channels. Verified anchors are
+    #     shipped in scripts/ffvpx_ac3_rust_patches.json (round-trip exact).
+    rust_patches_path = Path(__file__).resolve().parent / "ffvpx_ac3_rust_patches.json"
+    rust_markers = {
+        "third_party/rust/mp4parse/src/boxes.rs": "AC3AudioSampleEntry",
+        "third_party/rust/mp4parse/src/lib.rs": "AC3SpecificBox",
+        "third_party/rust/mp4parse_capi/src/lib.rs": "Mp4parseCodec::Ac3",
+    }
+    if rust_patches_path.is_file():
+        rust_patches = json.loads(rust_patches_path.read_text(encoding="utf-8"))
+        for rel, pairs in rust_patches.items():
+            crate_rel = rel.split("/src/")[0]  # third_party/rust/<crate>
+            crate_dir = firefox_dir / crate_rel
+            src_rel = rel[len(crate_rel) + 1:]  # src/<file>.rs
+            _patch_text_file(
+                firefox_dir / rel,
+                [(old, new) for old, new in pairs],
+                marker=rust_markers[rel],
+            )
+            if not dry_run and (firefox_dir / rel).is_file():
+                update_cargo_checksum(crate_dir, src_rel)
+
+    return touched
+
+
 def patch_bootstrapped_windows_rs(windows_rs_dir: Path, dry_run: bool) -> list[str]:
     """
     Belt-and-suspenders patch for Mozilla's bootstrapped `~/.mozbuild/windows-rs`
@@ -6872,6 +7212,7 @@ def main() -> int:
         ("Company/Publisher -> Könfox Project & About Könfox Nightly copy/links cleanup", lambda: patch_konfox_company_and_about_dialog(args.firefox_dir, args.dry_run)),
         ("Tab Groups Könfox icon, hide Report Broken Site & Share Ideas, URL+PID tab hover & unified UA", lambda: patch_konfox_ux_and_amo_compat(args.firefox_dir, args.dry_run)),
         ("HEVC (H.265) software decoder (libde265) for playback & streaming", lambda: patch_hevc_software_decoder(args.firefox_dir, args.dry_run)),
+        ("AC-3/E-AC-3 (Dolby Digital/Plus) audio decoder (ffvpx) for playback & streaming", lambda: patch_ac3_eac3_audio_decoder(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()
