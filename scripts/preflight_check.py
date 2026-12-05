@@ -26,6 +26,7 @@ import ast
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -152,6 +153,134 @@ def contains(path: Path, needles: list[str], label: str) -> None:
         ok(f"{path.name}: {label}")
 
 
+def strip_c_comments_and_literals(t: str) -> str:
+    """Remove //, /* */ comments and "..." / '...' literals so brace counting
+    and case-label scans are not fooled by text inside strings."""
+    out = []
+    i, n = 0, len(t)
+    while i < n:
+        c = t[i]
+        if c == '/' and i + 1 < n and t[i + 1] == '/':
+            j = t.find('\n', i)
+            i = n if j < 0 else j
+        elif c == '/' and i + 1 < n and t[i + 1] == '*':
+            j = t.find('*/', i + 2)
+            i = n if j < 0 else j + 2
+        elif c in '"\'':
+            q = c
+            i += 1
+            while i < n:
+                if t[i] == '\\':
+                    i += 2
+                    continue
+                if t[i] == q:
+                    i += 1
+                    break
+                i += 1
+        else:
+            out.append(c)
+            i += 1
+    return ''.join(out)
+
+
+def check_braces_balance(path: Path) -> None:
+    if not path.is_file():
+        bad(f"{path}: missing")
+        return
+    code = strip_c_comments_and_literals(path.read_text(encoding="utf-8", errors="replace"))
+    for open_c, close_c, label in (('{', '}', "braces"), ('(', ')', "parens")):
+        delta = code.count(open_c) - code.count(close_c)
+        if delta != 0:
+            bad(f"{path}: unbalanced {label} ({delta:+d}) — patch broke the file")
+    else:
+        ok(f"{path.name}: braces/parens balanced")
+
+
+def check_matroska_wiring(F: Path) -> None:
+    """Step 34 — AC-3/E-AC-3 must survive the Matroska (.mkv/.mka) path too.
+
+    The MP4 wiring alone is not enough: .mkv goes through libnestegg +
+    MatroskaDemuxer, and an unknown codec there is *silently* dropped.
+    """
+    nh = F / "media/libnestegg/include/nestegg/nestegg.h"
+    nc = F / "media/libnestegg/src/nestegg.c"
+    md = F / "dom/media/webm/MatroskaDemuxer.cpp"
+    mdec = F / "dom/media/webm/MatroskaDecoder.cpp"
+
+    contains(nh, ["#define NESTEGG_CODEC_AC3", "#define NESTEGG_CODEC_EAC3"],
+             "libnestegg public codec ids")
+    if nh.is_file():
+        t = nh.read_text(encoding="utf-8", errors="replace")
+        # strip the trailing /**< ... */ doc comments before matching
+        code = strip_c_comments_and_literals(t)
+        vals = re.findall(r"^#define\s+NESTEGG_CODEC_(\w+)\s+(\d+)\b", code, re.M)
+        nums = [int(v) for _, v in vals]
+        if not vals:
+            bad(f"{nh}: no NESTEGG_CODEC_* numeric ids parsed")
+        elif len(nums) != len(set(nums)):
+            bad(f"{nh}: duplicate NESTEGG_CODEC_* numeric values {vals}")
+        else:
+            ok(f"nestegg.h: {len(nums)} codec ids, all values unique")
+        ids = dict(vals)
+        if "AC3" in ids and "EAC3" in ids and ids["AC3"] == ids["EAC3"]:
+            bad(f"{nh}: AC3 and EAC3 share a codec id")
+
+    contains(nc, ['#define TRACK_ID_AC3                "A_AC3"',
+                  '#define TRACK_ID_EAC3               "A_EAC3"',
+                  "return NESTEGG_CODEC_AC3;", "return NESTEGG_CODEC_EAC3;"],
+             "Matroska CodecID strings + mapping")
+    if nc.is_file():
+        t = nc.read_text(encoding="utf-8", errors="replace")
+        i = t.find("nestegg_track_codec_data_count(nestegg")
+        j = t.find("\n}\n", i)
+        body = t[i:j] if i >= 0 and j > i else ""
+        if not body:
+            bad(f"{nc}: nestegg_track_codec_data_count() not found")
+        elif "NESTEGG_CODEC_AC3" not in body or "NESTEGG_CODEC_EAC3" not in body:
+            bad(f"{nc}: AC3/EAC3 not in the zero-CodecPrivate group — "
+                "nestegg_track_codec_data_count() returns -1 and the audio "
+                "track is dropped")
+        else:
+            ok("nestegg.c: AC3/EAC3 report zero CodecPrivate headers")
+
+    contains(md, ["case NESTEGG_CODEC_AC3:", "case NESTEGG_CODEC_EAC3:",
+                  '"audio/ac3"', '"audio/eac3"'],
+             "MatroskaDemuxer codec -> MIME")
+    if md.is_file():
+        t = strip_c_comments_and_literals(md.read_text(encoding="utf-8", errors="replace"))
+        i = t.find("MatroskaDemuxer::SetContainerAudioCodecInfo")
+        j = t.find("\n}\n", i)
+        body = t[i:j] if i >= 0 and j > i else ""
+        if not body:
+            bad(f"{md}: SetContainerAudioCodecInfo() not found")
+        else:
+            cases = re.findall(r"case\s+(NESTEGG_CODEC_\w+)\s*:", body)
+            dupes = {c for c in cases if cases.count(c) > 1}
+            if dupes:
+                bad(f"{md}: duplicate case labels {sorted(dupes)} (compile error)")
+            else:
+                ok(f"MatroskaDemuxer: {len(cases)} unique audio case labels")
+
+    contains(mdec, ['"ac-3"', '"ec-3"', '"audio/ac3"_ns', '"audio/eac3"_ns'],
+             "MatroskaDecoder codec strings + MIME")
+
+    for p in (nh, nc, md, mdec):
+        check_braces_balance(p)
+
+    # Cross-file consistency: the MIME the demuxer emits must be the MIME the
+    # FFmpeg audio decoder maps to a codec id, or playback stays silent.
+    fad = F / "dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp"
+    if md.is_file() and fad.is_file():
+        a = md.read_text(encoding="utf-8", errors="replace")
+        b = fad.read_text(encoding="utf-8", errors="replace")
+        for mime, cid in (('"audio/ac3"', "AV_CODEC_ID_AC3"),
+                          ('"audio/eac3"', "AV_CODEC_ID_EAC3")):
+            if mime in a and cid not in b:
+                bad(f"{fad}: {mime} is emitted by MatroskaDemuxer but {cid} "
+                    "is not mapped — no decoder would be created")
+        ok("Matroska MIME types match FFmpegAudioDecoder codec ids")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("firefox_dir", type=Path)
@@ -238,6 +367,9 @@ def main() -> int:
                  ["fn read_dac3", "fn read_dec3", "AC3_ACMOD_CHANNELS"], "dac3/dec3 parsers")
         contains(F / "third_party/rust/mp4parse_capi/src/lib.rs",
                  ["Mp4parseCodec::Ac3", "Mp4parseCodec::Ec3"], "AC-3/E-AC-3 codec mapping")
+
+    # 8. Matroska (.mkv/.mka) path — libnestegg + MatroskaDemuxer/Decoder
+    check_matroska_wiring(F)
 
     print("\n".join(notes))
     if problems:

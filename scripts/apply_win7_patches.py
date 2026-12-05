@@ -7135,6 +7135,221 @@ def patch_ac3_eac3_audio_decoder(firefox_dir: Path, dry_run: bool) -> list[str]:
     return touched
 
 
+def patch_ac3_eac3_matroska(firefox_dir: Path, dry_run: bool) -> list[str]:
+    """
+    Step 34 — AC-3 / E-AC-3 audio inside Matroska (.mkv / .mka).
+
+    Step 33 wires the Dolby decoders into ffvpx and teaches the *MP4*
+    pipeline about them. Matroska does not use mp4parse at all: Gecko
+    routes .mkv/.mka to MatroskaDemuxer (a WebMDemuxer subclass) which
+    asks libnestegg for the track codec. Upstream libnestegg knows
+    A_AAC, A_MPEG/L3, A_FLAC, A_OPUS, A_VORBIS and A_PCM/*, but has no
+    entry for A_AC3 / A_EAC3, so nestegg_track_codec_id() returns
+    NESTEGG_CODEC_UNKNOWN. MatroskaDemuxer::SetContainerAudioCodecInfo
+    then falls back to WebMDemuxer, which only accepts Vorbis/Opus and
+    returns NS_ERROR_DOM_MEDIA_METADATA_ERR. WebMDemuxer::ReadMetadata
+    logs "Set audio codec info error, ignoring track" and *continues*,
+    so the HEVC video track still plays while the audio track is
+    silently dropped — exactly the "video plays, no sound" symptom on
+    https://thorium.rocks/misc/h265-tester.html (both clips are .mkv).
+
+    Four files close the chain; no new build inputs are added, so no
+    moz.build/source-list ordering is involved:
+
+      1. media/libnestegg/include/nestegg/nestegg.h — public codec ids
+         NESTEGG_CODEC_AC3 (11) / NESTEGG_CODEC_EAC3 (12), appended
+         after the existing PCM id so no existing value changes.
+      2. media/libnestegg/src/nestegg.c — TRACK_ID_AC3 "A_AC3" and
+         TRACK_ID_EAC3 "A_EAC3", the nestegg_track_codec_id() mapping,
+         and zero CodecPrivate headers for both (they carry none; the
+         old fall-through returned -1 and failed the track).
+      3. dom/media/webm/MatroskaDemuxer.cpp — map the new codec ids to
+         the "audio/ac3" / "audio/eac3" MIME types that step 33 already
+         taught FFmpegAudioDecoder::GetCodecId to decode.
+      4. dom/media/webm/MatroskaDecoder.cpp — accept ac-3/ec-3 codec
+         strings in GetTracksInfo (canPlayType/MSE) and advertise both
+         MIME types when an audio-only Matroska gives no codecs.
+
+    Glean's mkv_codec_type probe is deliberately left alone: its enum
+    labels are generated from metrics.yaml, and the existing default
+    branch already handles these ids, so no metrics schema change (and
+    no generated-code rebuild) is required.
+    """
+    touched: list[str] = []
+    MARKER = "[Könfox] AC-3/E-AC-3 Matroska"
+
+    def _patch_text_file(path: Path, replacements: list[tuple[str, str]], marker: str) -> None:
+        if not path.is_file():
+            return
+        orig = path.read_text(encoding="utf-8", errors="replace")
+        if marker in orig:
+            return
+        patched = orig
+        for old, new in replacements:
+            if old not in patched:
+                raise RuntimeError(
+                    f"[konfox-ac3-mkv] Expected anchor not found in {path.relative_to(firefox_dir)}:\n{old[:240]}"
+                )
+            patched = patched.replace(old, new, 1)
+        if patched != orig:
+            if not dry_run:
+                path.write_text(patched, encoding="utf-8")
+            touched.append(path.relative_to(firefox_dir).as_posix())
+
+    # 1. libnestegg public API — new codec ids (appended, never renumbered).
+    _patch_text_file(
+        firefox_dir / "media/libnestegg/include/nestegg/nestegg.h",
+        [
+            (
+                '#define NESTEGG_CODEC_PCM     10      /**< Track uses PCM codec. */\n',
+                '#define NESTEGG_CODEC_PCM     10      /**< Track uses PCM codec. */\n'
+                '/* [Könfox] AC-3/E-AC-3 Matroska: Dolby codecs carried by Matroska A_AC3 / A_EAC3. */\n'
+                '#define NESTEGG_CODEC_AC3     11      /**< Track uses Dolby AC-3 codec. */\n'
+                '#define NESTEGG_CODEC_EAC3    12      /**< Track uses Dolby E-AC-3 codec. */\n',
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 2. libnestegg — CodecID strings, codec mapping, CodecPrivate count.
+    _patch_text_file(
+        firefox_dir / "media/libnestegg/src/nestegg.c",
+        [
+            (
+                '#define TRACK_ID_PCM_INT_LE         "A_PCM/INT/LIT"\n',
+                '#define TRACK_ID_PCM_INT_LE         "A_PCM/INT/LIT"\n'
+                '/* [Könfox] AC-3/E-AC-3 Matroska: Matroska CodecIDs for Dolby Digital / Digital Plus. */\n'
+                '#define TRACK_ID_AC3                "A_AC3"\n'
+                '#define TRACK_ID_EAC3               "A_EAC3"\n',
+            ),
+            (
+                '  if (strcmp(codec_id, TRACK_ID_PCM_FLOAT) == 0 ||\n'
+                '      strcmp(codec_id, TRACK_ID_PCM_INT_BE) == 0 ||\n'
+                '      strcmp(codec_id, TRACK_ID_PCM_INT_LE) == 0)\n'
+                '    return NESTEGG_CODEC_PCM;\n',
+                '  if (strcmp(codec_id, TRACK_ID_PCM_FLOAT) == 0 ||\n'
+                '      strcmp(codec_id, TRACK_ID_PCM_INT_BE) == 0 ||\n'
+                '      strcmp(codec_id, TRACK_ID_PCM_INT_LE) == 0)\n'
+                '    return NESTEGG_CODEC_PCM;\n'
+                '\n'
+                '  /* [Könfox] AC-3/E-AC-3 Matroska */\n'
+                '  if (strcmp(codec_id, TRACK_ID_AC3) == 0)\n'
+                '    return NESTEGG_CODEC_AC3;\n'
+                '\n'
+                '  if (strcmp(codec_id, TRACK_ID_EAC3) == 0)\n'
+                '    return NESTEGG_CODEC_EAC3;\n',
+            ),
+            (
+                "  /* Usually don't have codec private */\n"
+                '  if (codec_id == NESTEGG_CODEC_MP3 || codec_id == NESTEGG_CODEC_VP8 ||\n'
+                '      codec_id == NESTEGG_CODEC_VP9 || codec_id == NESTEGG_CODEC_PCM) {\n'
+                '    *count = 0;\n'
+                '    return 0;\n'
+                '  }\n',
+                "  /* Usually don't have codec private */\n"
+                '  /* [Könfox] AC-3/E-AC-3 Matroska: AC-3/E-AC-3 frames are self-describing and Matroska\n'
+                '     stores no CodecPrivate for them. Report zero headers (as for MP3);\n'
+                '     otherwise this falls through to the Vorbis-only path and returns -1,\n'
+                '     which makes WebMDemuxer::SetAudioCodecInfo fail and drop the track. */\n'
+                '  if (codec_id == NESTEGG_CODEC_MP3 || codec_id == NESTEGG_CODEC_VP8 ||\n'
+                '      codec_id == NESTEGG_CODEC_VP9 || codec_id == NESTEGG_CODEC_PCM ||\n'
+                '      codec_id == NESTEGG_CODEC_AC3 || codec_id == NESTEGG_CODEC_EAC3) {\n'
+                '    *count = 0;\n'
+                '    return 0;\n'
+                '  }\n',
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 3. MatroskaDemuxer — codec id -> audio MIME (no extradata needed).
+    _patch_text_file(
+        firefox_dir / "dom/media/webm/MatroskaDemuxer.cpp",
+        [
+            (
+                '      mInfo.mAudio.mBitDepth = static_cast<uint32_t>(aParams.depth);\n'
+                '      break;\n'
+                '    }\n'
+                '    default:\n'
+                '      return WebMDemuxer::SetContainerAudioCodecInfo(aContext, aParams);\n',
+                '      mInfo.mAudio.mBitDepth = static_cast<uint32_t>(aParams.depth);\n'
+                '      break;\n'
+                '    }\n'
+                '    // [Könfox] AC-3/E-AC-3 Matroska: A_AC3 / A_EAC3 -> ffvpx software decoder.\n'
+                '    // Both frame formats are self-describing, so no CodecPrivate blob and\n'
+                '    // no codec-specific config is needed; rate/channels come from the\n'
+                '    // Matroska track header. Without these cases the default branch below\n'
+                '    // rejects the track and WebMDemuxer::ReadMetadata silently ignores it,\n'
+                '    // which plays the video with no audio at all.\n'
+                '    case NESTEGG_CODEC_AC3: {\n'
+                '      mInfo.mAudio.mMimeType = "audio/ac3";\n'
+                '      break;\n'
+                '    }\n'
+                '    case NESTEGG_CODEC_EAC3: {\n'
+                '      mInfo.mAudio.mMimeType = "audio/eac3";\n'
+                '      break;\n'
+                '    }\n'
+                '    default:\n'
+                '      return WebMDemuxer::SetContainerAudioCodecInfo(aContext, aParams);\n',
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    # 4. MatroskaDecoder — codec strings + codec-less audio/x-matroska.
+    _patch_text_file(
+        firefox_dir / "dom/media/webm/MatroskaDecoder.cpp",
+        [
+            (
+                '    if (codec.EqualsLiteral("pcm")) {\n'
+                '      tracks.AppendElement(\n'
+                '          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n'
+                '              "audio/wave; codecs=1"_ns, aType));\n'
+                '      continue;\n'
+                '    }\n',
+                '    if (codec.EqualsLiteral("pcm")) {\n'
+                '      tracks.AppendElement(\n'
+                '          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n'
+                '              "audio/wave; codecs=1"_ns, aType));\n'
+                '      continue;\n'
+                '    }\n'
+                '    // [Könfox] AC-3/E-AC-3 Matroska: RFC 6381 codec strings for Dolby Digital / Plus.\n'
+                '    if (codec.LowerCaseEqualsLiteral("ac-3") ||\n'
+                '        codec.LowerCaseEqualsLiteral("ac3")) {\n'
+                '      tracks.AppendElement(\n'
+                '          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n'
+                '              "audio/ac3"_ns, aType));\n'
+                '      continue;\n'
+                '    }\n'
+                '    if (codec.LowerCaseEqualsLiteral("ec-3") ||\n'
+                '        codec.LowerCaseEqualsLiteral("eac3") ||\n'
+                '        codec.LowerCaseEqualsLiteral("eac-3")) {\n'
+                '      tracks.AppendElement(\n'
+                '          CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n'
+                '              "audio/eac3"_ns, aType));\n'
+                '      continue;\n'
+                '    }\n',
+            ),
+            (
+                '            "audio/vorbis"_ns, aContainerType));\n'
+                '  } else {\n',
+                '            "audio/vorbis"_ns, aContainerType));\n'
+                '    // [Könfox] AC-3/E-AC-3 Matroska\n'
+                '    tracks.AppendElement(\n'
+                '        CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n'
+                '            "audio/ac3"_ns, aContainerType));\n'
+                '    tracks.AppendElement(\n'
+                '        CreateTrackInfoWithMIMETypeAndContainerTypeExtraParameters(\n'
+                '            "audio/eac3"_ns, aContainerType));\n'
+                '  } else {\n',
+            ),
+        ],
+        marker=MARKER,
+    )
+
+    return touched
+
+
 def patch_bootstrapped_windows_rs(windows_rs_dir: Path, dry_run: bool) -> list[str]:
     """
     Belt-and-suspenders patch for Mozilla's bootstrapped `~/.mozbuild/windows-rs`
@@ -7234,6 +7449,7 @@ def main() -> int:
         ("Tab Groups Könfox icon, hide Report Broken Site & Share Ideas, URL+PID tab hover & unified UA", lambda: patch_konfox_ux_and_amo_compat(args.firefox_dir, args.dry_run)),
         ("HEVC (H.265) software decoder (libde265) for playback & streaming", lambda: patch_hevc_software_decoder(args.firefox_dir, args.dry_run)),
         ("AC-3/E-AC-3 (Dolby Digital/Plus) audio decoder (ffvpx) for playback & streaming", lambda: patch_ac3_eac3_audio_decoder(args.firefox_dir, args.dry_run)),
+        ("AC-3/E-AC-3 in Matroska (.mkv/.mka) — libnestegg + Matroska demuxer wiring", lambda: patch_ac3_eac3_matroska(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()
