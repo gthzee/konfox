@@ -6904,16 +6904,25 @@ def patch_ac3_eac3_audio_decoder(firefox_dir: Path, dry_run: bool) -> list[str]:
         marker=MARKER,
     )
 
-    # 5. libavcodec/moz.build — decoder + DSP sources (ac3dec.c/eac3dec.c are
-    #    #include'd by ac3dec_float.c, so they are deliberately NOT listed).
+    # 5. libavcodec/moz.build — decoder + DSP sources.
+    #    Mozilla's moz.build requires every `VAR += [...]` block to be
+    #    internally sorted (case-insensitive), enforced by
+    #    StrictOrderingOnAppendList.ensure_sorted on the INCOMING list.
+    #    We therefore append a SEPARATE, self-sorted block instead of merging
+    #    into upstream's list: this cannot break upstream ordering and is
+    #    robust against upstream adding/removing files.
+    #    ac3dec.c/eac3dec.c are #include'd by the unity wrapper ac3dec_float.c,
+    #    so they are deliberately NOT listed (that would duplicate symbols).
     _patch_text_file(
         ffvpx_dir / "libavcodec/moz.build",
         [
             (
-                "SOURCES += [\n    'adts_header.c',",
+                "    'xiph.c'\n]\n\nif not CONFIG['MOZ_FFVPX_AUDIOONLY']:",
+                "    'xiph.c'\n]\n"
+                "\n"
+                "# [Könfox] AC-3/E-AC-3 audio decoder (C-only). Kept as its own\n"
+                "# sorted block: moz.build enforces per-block ordering.\n"
                 "SOURCES += [\n"
-                "    # [Könfox] AC-3/E-AC-3 audio decoder (C-only). ac3dec.c and\n"
-                "    # eac3dec.c are #include'd by the unity wrapper ac3dec_float.c.\n"
                 "    'aac_ac3_parser.c',\n"
                 "    'ac3.c',\n"
                 "    'ac3_channel_layout_tab.c',\n"
@@ -6926,10 +6935,14 @@ def patch_ac3_eac3_audio_decoder(firefox_dir: Path, dry_run: bool) -> list[str]:
                 "    'eac3_data.c',\n"
                 "    'fmtconvert.c',\n"
                 "    'kbdwin.c',\n"
-                "    'adts_header.c',",
+                "]\n"
+                "\nif not CONFIG['MOZ_FFVPX_AUDIOONLY']:",
             ),
             (
-                'SOURCE_HEADERS += [\n\t"adts_header.h",',
+                '\t"xvididct.h",\n]\n',
+                '\t"xvididct.h",\n]\n'
+                '\n'
+                '# [Könfox] AC-3/E-AC-3 headers (own sorted block).\n'
                 'SOURCE_HEADERS += [\n'
                 '\t"aac_ac3_parser.h",\n'
                 '\t"ac3.h",\n'
@@ -6945,32 +6958,40 @@ def patch_ac3_eac3_audio_decoder(firefox_dir: Path, dry_run: bool) -> list[str]:
                 '\t"eac3_data.h",\n'
                 '\t"fmtconvert.h",\n'
                 '\t"kbdwin.h",\n'
-                '\t"adts_header.h",',
+                ']\n',
             ),
         ],
         marker=MARKER,
     )
 
     # 6. libavutil/moz.build — dither PRNG (lfg), MD5, downmix side-data.
+    #    Same separate-sorted-block approach as above.
     _patch_text_file(
         ffvpx_dir / "libavutil/moz.build",
         [
             (
-                "SOURCES += [\n    'avsscanf.c',",
+                "    'utils.c'\n]\n\nif not CONFIG['MOZ_FFVPX_AUDIOONLY']:",
+                "    'utils.c'\n]\n"
+                "\n"
+                "# [Könfox] AC-3/E-AC-3 support: dither PRNG, MD5, downmix side-data.\n"
+                "# Own sorted block: moz.build enforces per-block ordering.\n"
                 "SOURCES += [\n"
-                "    # [Könfox] AC-3/E-AC-3 support: dither PRNG, MD5, downmix side-data.\n"
                 "    'downmix_info.c',\n"
                 "    'lfg.c',\n"
                 "    'md5.c',\n"
-                "    'avsscanf.c',",
+                "]\n"
+                "\nif not CONFIG['MOZ_FFVPX_AUDIOONLY']:",
             ),
             (
-                'SOURCE_HEADERS += [\n\t"adler32.h",',
+                '\t"wchar_filename.h",\n]\n',
+                '\t"wchar_filename.h",\n]\n'
+                '\n'
+                '# [Könfox] AC-3/E-AC-3 headers (own sorted block).\n'
                 'SOURCE_HEADERS += [\n'
                 '\t"downmix_info.h",\n'
                 '\t"lfg.h",\n'
                 '\t"md5.h",\n'
-                '\t"adler32.h",',
+                ']\n',
             ),
         ],
         marker=MARKER,

@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""
+Könfox AC-3/E-AC-3 pre-flight checker.
+
+Run this AFTER apply_win7_patches.py and BEFORE `./mach build`. It catches the
+failure modes that otherwise only surface deep into a Firefox configure/build:
+
+  1. moz.build list ordering — Mozilla's exact StrictOrderingOnAppendList rule
+     (case-insensitive sort, enforced per `+=` block). This is what produces
+     `UnsortedError: ... we expected "avsscanf.c" but got "downmix_info.c"`.
+  2. Every source/header referenced by the AC-3 blocks actually exists.
+  3. No duplicate entries in SOURCES / SOURCE_HEADERS.
+  4. The unity-wrapper trap: ac3dec.c / eac3dec.c must be on disk but NOT listed
+     in SOURCES (ac3dec_float.c #includes them).
+  5. ffvpx config switches, codec/parser registration, libavutil symbol exports.
+  6. Gecko pipeline wiring (DecoderData / FFmpegAudioDecoder / MP4Decoder).
+  7. Rust demuxer patches applied and .cargo-checksum.json consistent.
+
+Usage:  python3 preflight_check.py /path/to/firefox [--konfox /path/to/konfox]
+Exit 0 = safe to build; exit 1 = problems found (listed).
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+SORTED_VARS = {
+    "SOURCES", "UNIFIED_SOURCES", "HOST_SOURCES", "GENERATED_SOURCES",
+    "GENERATED_UNIFIED_SOURCES", "SOURCE_HEADERS", "LOCAL_INCLUDES", "EXPORTS",
+}
+
+AC3_CODEC_SOURCES = [
+    "aac_ac3_parser.c", "ac3.c", "ac3_channel_layout_tab.c", "ac3_parser.c",
+    "ac3dec_data.c", "ac3dec_float.c", "ac3dsp.c", "ac3tab.c", "bswapdsp.c",
+    "eac3_data.c", "fmtconvert.c", "kbdwin.c",
+]
+AC3_CODEC_HEADERS = [
+    "aac_ac3_parser.h", "ac3.h", "ac3_channel_layout_tab.h", "ac3_parser.h",
+    "ac3_parser_internal.h", "ac3dec.h", "ac3dec_data.h", "ac3defs.h",
+    "ac3dsp.h", "ac3tab.h", "bswapdsp.h", "eac3_data.h", "fmtconvert.h", "kbdwin.h",
+]
+AC3_UTIL_SOURCES = ["downmix_info.c", "lfg.c", "md5.c"]
+AC3_UTIL_HEADERS = ["downmix_info.h", "lfg.h", "md5.h"]
+NEW_SYMBOLS = [
+    "av_bessel_i0", "av_channel_layout_index_from_channel",
+    "av_downmix_info_update_side_data", "av_lfg_init", "av_lfg_init_from_data",
+]
+
+problems: list[str] = []
+notes: list[str] = []
+
+
+def bad(msg: str) -> None:
+    problems.append(msg)
+
+
+def ok(msg: str) -> None:
+    notes.append("  OK  " + msg)
+
+
+def target_root(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return target_root(node.value)
+    if isinstance(node, ast.Subscript):
+        return target_root(node.value)
+    return None
+
+
+def list_strings(node: ast.AST) -> list[str] | None:
+    if not isinstance(node, (ast.List, ast.Tuple)):
+        return None
+    out = []
+    for el in node.elts:
+        if isinstance(el, ast.Constant) and isinstance(el.value, str):
+            out.append(el.value)
+        else:
+            return None
+    return out
+
+
+def check_ordering(path: Path) -> None:
+    """Replicates mozbuild util.StrictOrderingOnAppendList.ensure_sorted."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except SyntaxError as e:
+        bad(f"{path}: moz.build syntax error line {e.lineno}: {e.msg}")
+        return
+    blocks = 0
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add)):
+            continue
+        name = target_root(node.target)
+        if name not in SORTED_VARS:
+            continue
+        items = list_strings(node.value)
+        if not items or len(items) < 2:
+            continue
+        blocks += 1
+        srtd = sorted(items, key=lambda x: x.lower())
+        if srtd != items:
+            for i, orig in enumerate(items):
+                if orig != srtd[i]:
+                    bad(
+                        f'{path}:{node.lineno}: UnsortedError in {name} += [...] '
+                        f'at element {i}: expected "{srtd[i]}" but got "{orig}"'
+                    )
+                    break
+    ok(f"{path.name}: {blocks} ordering-checked blocks sorted")
+
+
+def check_lists_exist_and_unique(mb: Path, subdir: Path, var: str, added: list[str]) -> None:
+    tree = ast.parse(mb.read_text(encoding="utf-8", errors="replace"))
+    seen: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.AugAssign) and isinstance(node.op, ast.Add)):
+            continue
+        if target_root(node.target) != var:
+            continue
+        items = list_strings(node.value)
+        if items is None:
+            continue
+        for f in items:
+            seen[f] = seen.get(f, 0) + 1
+    dups = {f: c for f, c in seen.items() if c > 1}
+    if dups:
+        bad(f"{mb}: duplicate {var} entries: {dups}")
+    for f in added:
+        if f not in seen:
+            bad(f"{mb}: expected {var} entry missing: {f}")
+        if not (subdir / f).is_file():
+            bad(f"{subdir}/{f}: referenced by {var} but file does not exist")
+    if not dups:
+        ok(f"{subdir.name}/{var}: {len(added)} AC-3 entries present, unique, files exist")
+
+
+def contains(path: Path, needles: list[str], label: str) -> None:
+    if not path.is_file():
+        bad(f"{path}: missing")
+        return
+    t = path.read_text(encoding="utf-8", errors="replace")
+    miss = [n for n in needles if n not in t]
+    if miss:
+        bad(f"{path}: {label} missing {miss}")
+    else:
+        ok(f"{path.name}: {label}")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("firefox_dir", type=Path)
+    ap.add_argument("--konfox", type=Path, default=None,
+                    help="konfox tree (to locate the ordering checker); optional")
+    ap.add_argument("--skip-rust", action="store_true")
+    args = ap.parse_args()
+    F = args.firefox_dir
+    if not (F / "mach").is_file():
+        print(f"ERROR: {F} is not a Firefox checkout (no mach)")
+        return 2
+
+    ffvpx = F / "media/ffvpx"
+    codec_mb = ffvpx / "libavcodec/moz.build"
+    util_mb = ffvpx / "libavutil/moz.build"
+
+    # 1. ordering — the configure-time killer
+    for mb in (codec_mb, util_mb):
+        if mb.is_file():
+            check_ordering(mb)
+        else:
+            bad(f"{mb}: missing")
+    # also sweep the other moz.build files Könfox modifies
+    for rel in ("dom/media/platforms/moz.build", "widget/windows/moz.build",
+                "mozglue/misc/moz.build", "browser/app/winlauncher/moz.build",
+                "toolkit/mozapps/update/common/moz.build"):
+        p = F / rel
+        if p.is_file():
+            check_ordering(p)
+
+    # 2/3/4. existence, uniqueness, unity trap
+    if codec_mb.is_file():
+        check_lists_exist_and_unique(codec_mb, ffvpx / "libavcodec", "SOURCES", AC3_CODEC_SOURCES)
+        check_lists_exist_and_unique(codec_mb, ffvpx / "libavcodec", "SOURCE_HEADERS", AC3_CODEC_HEADERS)
+        mbtext = codec_mb.read_text()
+        for f in ("ac3dec.c", "eac3dec.c"):
+            if not (ffvpx / "libavcodec" / f).is_file():
+                bad(f"{ffvpx/'libavcodec'/f}: unity include not staged")
+            if f"'{f}'" in mbtext or f'"{f}"' in mbtext:
+                bad(f"{codec_mb}: {f} must NOT be listed (unity-included by ac3dec_float.c)")
+        ok("unity wrapper: ac3dec.c/eac3dec.c staged but not listed")
+    if util_mb.is_file():
+        check_lists_exist_and_unique(util_mb, ffvpx / "libavutil", "SOURCES", AC3_UTIL_SOURCES)
+        check_lists_exist_and_unique(util_mb, ffvpx / "libavutil", "SOURCE_HEADERS", AC3_UTIL_HEADERS)
+
+    # 5. ffvpx registration
+    contains(ffvpx / "config_override.h",
+             ["#define CONFIG_AC3_DECODER 1", "#define CONFIG_EAC3_DECODER 1",
+              "#define CONFIG_AC3_PARSER 1"], "AC-3/E-AC-3 config switches")
+    contains(ffvpx / "libavcodec/codec_list.c",
+             ["&ff_ac3_decoder,", "&ff_eac3_decoder,"], "decoder registration")
+    contains(ffvpx / "libavcodec/parser_list.c", ["&ff_ac3_parser,"], "parser registration")
+    contains(ffvpx / "libavutil/avutil.symbols", NEW_SYMBOLS, "5 new libavutil exports")
+
+    # 6. Gecko wiring
+    contains(F / "dom/media/mp4/DecoderData.cpp",
+             ["MP4PARSE_CODEC_AC3", '"audio/ac3"_ns', "MP4PARSE_CODEC_EC3", '"audio/eac3"_ns'],
+             "AC-3/E-AC-3 MIME mapping")
+    contains(F / "dom/media/platforms/ffmpeg/FFmpegAudioDecoder.cpp",
+             ["AV_CODEC_ID_AC3", "AV_CODEC_ID_EAC3"], "codec-id mapping")
+    contains(F / "dom/media/mp4/MP4Decoder.cpp", ['"ac-3"', '"ec-3"'], "codec strings")
+
+    # 7. Rust demuxer + checksums
+    if not args.skip_rust:
+        for crate, rels in (("mp4parse", ["src/boxes.rs", "src/lib.rs"]),
+                            ("mp4parse_capi", ["src/lib.rs"])):
+            c = F / "third_party/rust" / crate
+            cs = c / ".cargo-checksum.json"
+            if not cs.is_file():
+                bad(f"{cs}: missing")
+                continue
+            data = json.loads(cs.read_text())
+            files = data.get("files", {})
+            for rel in rels:
+                p = c / rel
+                if not p.is_file():
+                    bad(f"{p}: missing"); continue
+                actual = hashlib.sha256(p.read_bytes()).hexdigest()
+                if rel in files and files[rel] != actual:
+                    bad(f"{cs}: stale checksum for {rel} (cargo will refuse to build)")
+                else:
+                    ok(f"{crate}/{rel}: checksum consistent")
+        contains(F / "third_party/rust/mp4parse/src/lib.rs",
+                 ["fn read_dac3", "fn read_dec3", "AC3_ACMOD_CHANNELS"], "dac3/dec3 parsers")
+        contains(F / "third_party/rust/mp4parse_capi/src/lib.rs",
+                 ["Mp4parseCodec::Ac3", "Mp4parseCodec::Ec3"], "AC-3/E-AC-3 codec mapping")
+
+    print("\n".join(notes))
+    if problems:
+        print("\n" + "=" * 70)
+        print(f"FAIL — {len(problems)} problem(s) found BEFORE building:\n")
+        for p in problems:
+            print("  ✗ " + p)
+        return 1
+    print("\n" + "=" * 70)
+    print("PASS — pre-flight clean. Safe to run ./mach build")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
