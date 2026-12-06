@@ -22,6 +22,7 @@ Exit 0 = safe to build; exit 1 = problems found (listed).
 from __future__ import annotations
 
 import argparse
+import subprocess
 import ast
 import hashlib
 import importlib.util
@@ -281,6 +282,130 @@ def check_matroska_wiring(F: Path) -> None:
         ok("Matroska MIME types match FFmpegAudioDecoder codec ids")
 
 
+def check_nsis_uninstall_options(F: Path, konfox: Path | None) -> None:
+    """Step 35 must be complete, or makensis fails / the page never appears."""
+    nsi = F / "browser/installer/windows/nsis/uninstaller.nsi"
+    inc = F / "browser/installer/windows/nsis/konfox-uninstall-data.nsh"
+    ftl = F / "browser/locales/en-US/installer/custom.ftl"
+    staging = F / "python/mozbuild/mozbuild/nsis.py"
+
+    if not nsi.is_file():
+        return  # not a browser checkout; nothing to check
+    if not inc.is_file():
+        bad("NSIS uninstall options: konfox-uninstall-data.nsh was not staged")
+        return
+    ok("NSIS uninstall options: include staged")
+
+    wiring = [
+        "!include konfox-uninstall-data.nsh",
+        "UninstPage custom un.preRemoveData un.leaveRemoveData",
+        'InitInstallOptionsFile "unremovedata.ini"',
+        "Call un.KonfoxInitRemovalOptions",
+        "Call un.KonfoxParseRemovalArgs",
+        "Call un.KonfoxRemoveSelectedData",
+    ]
+    contains(nsi, wiring, "NSIS uninstall options wiring")
+
+    t = nsi.read_text(encoding="utf-8", errors="replace")
+    i_confirm = t.find("UninstPage custom un.preConfirm")
+    i_new = t.find("UninstPage custom un.preRemoveData")
+    i_files = t.find("MUI_UNPAGE_INSTFILES")
+    if not (0 < i_confirm < i_new < i_files):
+        bad("NSIS uninstall options: page must sit between un.preConfirm and INSTFILES")
+    else:
+        ok("NSIS uninstall options: page order correct")
+
+    # Without this the staging step never copies the include and makensis dies
+    # with "!include: could not find".
+    if staging.is_file():
+        if '"nsis/konfox-uninstall-data.nsh"' in staging.read_text(encoding="utf-8", errors="replace"):
+            ok("NSIS uninstall options: registered in _INSTALLER_BASE_FILES")
+        else:
+            bad("NSIS uninstall options: missing from nsis.py _INSTALLER_BASE_FILES "
+                "(makensis would not find the include)")
+
+    # Every $(KONFOX_*) LangString must exist in custom.ftl, or preprocess-locale
+    # emits nothing for it and the page shows a literal $(...) token.
+    used = set(re.findall(r"\$\((KONFOX_[A-Z0-9_]+)\)", inc.read_text(encoding="utf-8", errors="replace")))
+    if ftl.is_file():
+        defined = {m.upper().replace("-", "_")
+                   for m in re.findall(r"^([a-z0-9-]+)\s*=", ftl.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)}
+        missing = sorted(used - defined)
+        if missing:
+            bad(f"NSIS uninstall options: LangStrings missing from custom.ftl: {missing}")
+        else:
+            ok(f"NSIS uninstall options: all {len(used)} LangStrings defined")
+    else:
+        bad("NSIS uninstall options: browser/locales/en-US/installer/custom.ftl missing")
+
+    # Run the dedicated safety auditor on the staged include.
+    checker = None
+    for cand in ([konfox] if konfox else []) + [Path(__file__).resolve().parent.parent]:
+        c = cand / "scripts/check_uninstall_data_safety.py"
+        if c.is_file():
+            checker = c
+            break
+    if checker is None:
+        notes.append("  ..  NSIS uninstall options: safety auditor not found; skipped")
+    else:
+        r = subprocess.run([sys.executable, str(checker), str(inc), str(nsi)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            bad("NSIS uninstall options: safety audit FAILED\n" + r.stdout.strip())
+        else:
+            ok("NSIS uninstall options: safety audit passed")
+
+
+def check_app_identity(F: Path, konfox: Path | None) -> None:
+    """Step 36 must rename both the NSIS and the runtime side, or they disagree."""
+    defines = F / "browser/installer/windows/nsis/defines.nsi.in"
+    if not defines.is_file():
+        return
+    t = defines.read_text(encoding="utf-8", errors="replace")
+    for name in ("AppName", "AppRegName", "DDEApplication", "BrandProductName"):
+        m = re.search(rf'!define\s+{name}\s+"([^"]*)"', t)
+        if not m:
+            bad(f"app identity: defines.nsi.in {name} not found")
+        elif m.group(1) != "Konfox":
+            bad(f"app identity: {name} is {m.group(1)!r}, expected 'Konfox' "
+                f"(shares registry/ProgIDs with a real Firefox install)")
+        else:
+            ok(f"app identity: {name} = Konfox")
+
+    checker = None
+    for cand in ([konfox] if konfox else []) + [Path(__file__).resolve().parent.parent]:
+        c = cand / "scripts/check_app_identity.py"
+        if c.is_file():
+            checker = c
+            break
+    if checker is None:
+        notes.append("  ..  app identity: checker not found; skipped")
+        return
+    r = subprocess.run([sys.executable, str(checker), str(F)],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        bad("app identity: consistency check FAILED\n" + r.stdout.strip())
+    else:
+        ok("app identity: NSIS and runtime agree, no Firefox identity left")
+
+    # Step 37: the registry vendor root, spelled out so a build log shows it.
+    un = F / "browser/installer/windows/nsis/uninstaller.nsi"
+    if un.is_file():
+        ut = un.read_text(encoding="utf-8")
+        m = re.search(r'WriteRegStr HKCU "([^"]+)" "Uninstalled-\$\{UpdateChannel\}"', ut)
+        if not m:
+            bad("registry root: no Uninstalled-${UpdateChannel} marker write found")
+        elif m.group(1) != r"Software\Konfox\Konfox":
+            bad(f"registry root: reinstall marker goes to {m.group(1)!r}, "
+                r"expected Software\Konfox\Konfox")
+        else:
+            ok(r"registry root: Software\Konfox\Konfox (vendor\app), marker included")
+        if re.search(r"Software\\Mozilla|Software\\mozilla\.org", ut):
+            bad("registry root: uninstaller.nsi still references a Mozilla registry root")
+        else:
+            ok("registry root: no Mozilla-rooted registry path in uninstaller.nsi")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("firefox_dir", type=Path)
@@ -370,6 +495,12 @@ def main() -> int:
 
     # 8. Matroska (.mkv/.mka) path — libnestegg + MatroskaDemuxer/Decoder
     check_matroska_wiring(F)
+
+    # 9. NSIS uninstaller data-removal options (step 35)
+    check_nsis_uninstall_options(F, args.konfox)
+
+    # 10. Könfox application identity (step 36)
+    check_app_identity(F, args.konfox)
 
     print("\n".join(notes))
     if problems:

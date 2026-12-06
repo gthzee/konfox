@@ -56,6 +56,9 @@ def main() -> int:
                     default=Path("/home/user/konfox-test/ff-src"))
     ap.add_argument("--upstream", type=Path,
                     default=Path("/var/tmp/k35/src"))
+    ap.add_argument("--nsis-ref", type=Path,
+                    default=Path("/var/tmp/k35/nsis"),
+                    help="NSIS reference cache from scripts/fetch_nsis_refs.py")
     args = ap.parse_args()
     F = args.dest
     F.mkdir(parents=True, exist_ok=True)
@@ -75,6 +78,56 @@ def main() -> int:
         s = args.upstream / src
         if not s.is_file():
             print(f"  ! upstream missing: {s}")
+            continue
+        d = F / rel
+        d.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(s, d)
+        n += 1
+
+    # NSIS uninstaller sources (step 35). Real upstream copies, so the patch
+    # anchors and the pre-flight wiring checks are exercised against Mozilla's
+    # actual uninstaller.nsi rather than a stub.
+    nsis_map = {
+        "uninstaller.nsi": "browser/installer/windows/nsis/uninstaller.nsi",
+        "installer.nsi": "browser/installer/windows/nsis/installer.nsi",
+        "shared.nsh": "browser/installer/windows/nsis/shared.nsh",
+        "uninstaller_helpers.nsh": "browser/installer/windows/nsis/uninstaller_helpers.nsh",
+        "installer_helpers.nsh": "browser/installer/windows/nsis/installer_helpers.nsh",
+        "telemetry.nsh": "browser/installer/windows/nsis/telemetry.nsh",
+        "stub.nsh": "browser/installer/windows/nsis/stub.nsh",
+        "defines.nsi.in": "browser/installer/windows/nsis/defines.nsi.in",
+        "toolkit/common.nsh": "toolkit/mozapps/installer/windows/nsis/common.nsh",
+        "custom.ftl": "browser/locales/en-US/installer/custom.ftl",
+        "nsis.py": "python/mozbuild/mozbuild/nsis.py",
+    }
+    ident = args.nsis_ref.parent / "ident"
+    ident_map = (
+        ("WindowsDefaultBrowser.cpp", "browser/components/shell/WindowsDefaultBrowser.cpp"),
+        ("nsWindowsShellService.cpp", "browser/components/shell/nsWindowsShellService.cpp"),
+        ("WinTaskbar.cpp", "widget/windows/WinTaskbar.cpp"),
+        ("ReinstallCheck.sys.mjs", "browser/components/ReinstallCheck.sys.mjs"),
+        ("InstallerPrefs.sys.mjs", "browser/components/installerprefs/InstallerPrefs.sys.mjs"),
+        ("WindowsInstallsInfo.sys.mjs", "toolkit/components/utils/WindowsInstallsInfo.sys.mjs"),
+        ("pathhash.cpp", "toolkit/mozapps/update/common/pathhash.cpp"),
+        ("commonupdatedir.cpp", "toolkit/mozapps/update/common/commonupdatedir.cpp"),
+        ("updatehelper.h", "toolkit/mozapps/update/common/updatehelper.h"),
+        ("UpdateService.sys.mjs", "toolkit/mozapps/update/UpdateService.sys.mjs"),
+        ("UpdateTelemetry.sys.mjs", "toolkit/mozapps/update/UpdateTelemetry.sys.mjs"),
+        ("moz.configure", "browser/moz.configure"),
+    )
+    for src, rel in ident_map:
+        s = ident / src
+        if s.is_file():
+            d = F / rel
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(s, d)
+            n += 1
+    if not (args.nsis_ref / "uninstaller.nsi").is_file():
+        print(f"  ! NSIS refs missing in {args.nsis_ref}; "
+              f"run scripts/fetch_nsis_refs.py to exercise step 35")
+    for src, rel in nsis_map.items():
+        s = args.nsis_ref / src
+        if not s.is_file():
             continue
         d = F / rel
         d.parent.mkdir(parents=True, exist_ok=True)

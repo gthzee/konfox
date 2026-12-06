@@ -2435,6 +2435,423 @@ class KonfoxToolchainTests(unittest.TestCase):
                 ["libde265/de265-version.h", "libde265/de265.h"],
             )
 
+    def test_step35_nsis_uninstall_data_options(self) -> None:
+        """Step 35: keep/delete profile page, remove-everything mode, safety."""
+        import subprocess
+
+        # Anchor excerpts copied verbatim from upstream uninstaller.nsi /
+        # nsis.py, so the patch is exercised against the real anchor text.
+        nsi_pristine = (
+            "!include shared.nsh\n"
+            "!include uninstaller_helpers.nsh\n"
+            "\n"
+            "; Helper macros for ui callbacks. Insert these after shared.nsh\n"
+            "!insertmacro OnEndCommon\n"
+            "!insertmacro UninstallOnInitCommon\n"
+            "\n"
+            "; Custom Uninstall Confirm Page\n"
+            "UninstPage custom un.preConfirm\n"
+            "\n"
+            "; Remove Files Page\n"
+            "!insertmacro MUI_UNPAGE_INSTFILES\n"
+            "\n"
+            "Function un.onInit\n"
+            '  !insertmacro InitInstallOptionsFile "unconfirm.ini"\n'
+            "FunctionEnd\n"
+            "\n"
+            'Section "Uninstall"\n'
+            "  Call un.UninstallServiceIfNotUsed\n"
+            '    liteFirewallW::RemoveRule "$INSTDIR\\${FileMainEXE}" "${BrandShortName} ($INSTDIR)"\n'
+            "  ${EndIf}\n"
+            "SectionEnd\n"
+        )
+        staging_pristine = (
+            "_INSTALLER_BASE_FILES = (\n"
+            '    "nsis/uninstaller.nsi",\n'
+            '    "nsis/uninstaller_helpers.nsh",\n'
+            ")\n"
+        )
+        ftl_pristine = (
+            "private-browsing-shortcut-title = { $BrandShortName } Private Browsing\n"
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            F = Path(td)
+            rel_nsi = "browser/installer/windows/nsis/uninstaller.nsi"
+            rel_ftl = "browser/locales/en-US/installer/custom.ftl"
+            rel_stg = "python/mozbuild/mozbuild/nsis.py"
+            for rel, body in ((rel_nsi, nsi_pristine), (rel_ftl, ftl_pristine),
+                              (rel_stg, staging_pristine)):
+                d = F / rel
+                d.parent.mkdir(parents=True, exist_ok=True)
+                d.write_text(body, encoding="utf-8")
+
+            touched = apply_win7_patches.patch_nsis_uninstall_data_options(F, dry_run=False)
+            self.assertEqual(len(touched), 4, touched)
+
+            # dry-run must not write anything
+            before = (F / rel_nsi).read_text(encoding="utf-8")
+            again = apply_win7_patches.patch_nsis_uninstall_data_options(F, dry_run=True)
+            self.assertEqual(again, [], "step 35 must be idempotent")
+            self.assertEqual((F / rel_nsi).read_text(encoding="utf-8"), before)
+            self.assertEqual(
+                apply_win7_patches.patch_nsis_uninstall_data_options(F, dry_run=False), [],
+                "step 35 must be idempotent",
+            )
+
+            patched = (F / rel_nsi).read_text(encoding="utf-8")
+            for needle in (
+                "!include konfox-uninstall-data.nsh",
+                "UninstPage custom un.preRemoveData un.leaveRemoveData",
+                'InitInstallOptionsFile "unremovedata.ini"',
+                "Call un.KonfoxInitRemovalOptions",
+                "Call un.KonfoxParseRemovalArgs",
+                "Call un.KonfoxRemoveSelectedData",
+            ):
+                self.assertIn(needle, patched)
+
+            # Ordering: confirm -> remove-data -> instfiles; removal runs last.
+            self.assertLess(patched.index("UninstPage custom un.preConfirm"),
+                            patched.index("UninstPage custom un.preRemoveData"))
+            self.assertLess(patched.index("UninstPage custom un.preRemoveData"),
+                            patched.index("MUI_UNPAGE_INSTFILES"))
+            self.assertLess(patched.index("Call un.UninstallServiceIfNotUsed"),
+                            patched.index("Call un.KonfoxRemoveSelectedData"))
+
+            # Staging manifest must list the include, or makensis cannot find it.
+            self.assertIn('"nsis/konfox-uninstall-data.nsh"',
+                          (F / rel_stg).read_text(encoding="utf-8"))
+
+            # Fluent strings appended, and the upstream string left intact.
+            ftl = (F / rel_ftl).read_text(encoding="utf-8")
+            self.assertIn("private-browsing-shortcut-title", ftl)
+            self.assertIn("konfox-remove-data-title", ftl)
+            self.assertIn("konfox-remove-confirm", ftl)
+
+            # The staged include is byte-identical to the shipped source.
+            self.assertEqual(
+                (F / "browser/installer/windows/nsis/konfox-uninstall-data.nsh").read_bytes(),
+                (ROOT / "scripts/nsis_sources/konfox-uninstall-data.nsh").read_bytes(),
+            )
+
+            # Safety auditor accepts the real thing.
+            checker = ROOT / "scripts/check_uninstall_data_safety.py"
+            inc = F / "browser/installer/windows/nsis/konfox-uninstall-data.nsh"
+            r = subprocess.run([sys.executable, str(checker), str(inc), str(F / rel_nsi)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # ...and rejects an attempt to delete a real Firefox profile.
+            bad = inc.read_text(encoding="utf-8").replace(
+                '    RMDir /r "$APPDATA\\Konfox"',
+                '    RMDir /r "$APPDATA\\Konfox"\n    RMDir /r "$APPDATA\\Mozilla\\Firefox"',
+                1,
+            )
+            self.assertNotEqual(bad, inc.read_text(encoding="utf-8"))
+            inc.write_text(bad, encoding="utf-8")
+            r = subprocess.run([sys.executable, str(checker), str(inc), str(F / rel_nsi)],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0,
+                                "auditor must reject deleting a real Firefox profile")
+
+    def test_step36_konfox_app_identity(self) -> None:
+        """Step 36: no Firefox identity left, and NSIS/runtime stay in sync."""
+        import subprocess
+
+        # Anchor excerpts copied verbatim from the upstream files step 36 edits.
+        files = {
+            "browser/installer/windows/nsis/defines.nsi.in": (
+                '!define AppName               "Firefox"\n'
+                '!define DDEApplication        "Firefox"\n'
+                '!define AppRegName            "Firefox"\n'
+                '!define BrandProductName      "Firefox"\n'
+            ),
+            "browser/installer/windows/nsis/installer.nsi": (
+                '  ${AddDisabledDDEHandlerValues} "FirefoxHTML-$AppUserModelID" "$2" '
+                '"$8,${IDI_DOCUMENT_ZERO_BASED}" \\\n'
+                '                                 "${AppRegName} HTML Document" ""\n'
+                '  ${AddDisabledDDEHandlerValues} "FirefoxPDF-$AppUserModelID" "$2" x\n'
+                '  ${AddDisabledDDEHandlerValues} "FirefoxURL-$AppUserModelID" "$2" y\n'
+                '  ${CleanMaintenanceServiceLogs} "Mozilla\\Firefox"\n'
+                '  WriteRegDWORD HKCU "Software\\Mozilla\\${AppName}\\Installer\\$AppUserModelID" \\\n'
+            ),
+            "browser/installer/windows/nsis/uninstaller.nsi": (
+                '  ${un.CleanMaintenanceServiceLogs} "Mozilla\\Firefox"\n'
+                '  ${un.RegCleanAppHandler} "FirefoxHTML-$AppUserModelID"\n'
+                '  ${un.RegCleanAppHandler} "FirefoxPDF-$AppUserModelID"\n'
+                '  ${un.RegCleanAppHandler} "FirefoxURL-$AppUserModelID"\n'
+                '  WriteRegStr HKCU "Software\\Mozilla\\Firefox" "Uninstalled-${UpdateChannel}" "True"\n'
+            ),
+            "browser/installer/windows/nsis/shared.nsh": (
+                '  ${AddAssociationIfNoneExist} ".avif" "FirefoxHTML$5"\n'
+                '      ${InitHashAppModelId} "$INSTDIR" "Software\\Mozilla\\${AppName}\\TaskBarIDs"\n'
+                '!macro RemoveDeprecatedKeys\n'
+                '  ; Remove protocol handler registry keys added by the MS shim\n'
+                '  DeleteRegKey HKLM "Software\\Classes\\Firefox.URL"\n'
+                '  DeleteRegKey HKCU "Software\\Classes\\Firefox.URL"\n'
+                '!macroend\n'
+            ),
+            "browser/installer/windows/nsis/uninstaller_helpers.nsh": (
+                '    Delete /REBOOTOK "$0\\Mozilla\\Firefox\\postSigningData"\n'
+            ),
+            "browser/installer/windows/nsis/stub.nsh": (
+                '  ${If} ${FileExists} "$0\\Mozilla\\Firefox"\n'
+                '    ReadINIStr $1 "$APPDATA\\Mozilla\\Firefox\\profiles.ini" "Profile$0" "Path"\n'
+            ),
+            "toolkit/mozapps/installer/windows/nsis/common.nsh": (
+                '  ${If} ${FileExists} "$APPDATA\\Mozilla\\Firefox\\installs.ini"\n'
+            ),
+            "browser/components/shell/WindowsDefaultBrowser.cpp": (
+                '#define APP_REG_NAME_BASE L"Firefox-"\n'
+            ),
+            "browser/components/shell/nsWindowsShellService.cpp": (
+                '        CheckProgIDExists(FormatProgID(L"FirefoxURL", aumid.get()).get()) &&\n'
+                '        CheckProgIDExists(FormatProgID(L"FirefoxHTML", aumid.get()).get()) &&\n'
+                '        CheckProgIDExists(FormatProgID(L"FirefoxPDF", aumid.get()).get());\n'
+            ),
+            "python/mozbuild/mozbuild/nsis.py": (
+                '_INSTALLER_BASE_FILES = (\n'
+                '    "nsis/uninstaller.nsi",\n'
+                ')\n'
+            ),
+            # Step 37 counterparts. The identity checker enforces the NSIS <->
+            # runtime coupling for the registry root as well, so a tree that has
+            # had step 36 applied must also carry these.
+            "browser/installer/windows/nsis/installer_helpers.nsh": (
+                '  ${GetFirstInstallPath} "Software\\Mozilla\\${BrandFullNameInternal}" ${Result}\n'
+            ),
+            "browser/installer/windows/nsis/telemetry.nsh": (
+                '  ReadRegDWORD $0 HKCU "Software\\Mozilla\\${BrandFullNameInternal}" \\\n'
+            ),
+            "widget/windows/WinTaskbar.cpp": (
+                '    regKey.AssignLiteral("Software\\\\Mozilla\\\\");\n'
+            ),
+            "browser/components/ReinstallCheck.sys.mjs": (
+                '    let uninstalledValue = lazy.WindowsRegistry.readRegKey(\n'
+                '      Ci.nsIWindowsRegKey.ROOT_KEY_CURRENT_USER,\n'
+                '      "Software\\\\Mozilla\\\\Firefox",\n'
+                '      `Uninstalled-${updateChannel}`\n'
+                '    );\n'
+                '    let removalSuccessful = lazy.WindowsRegistry.removeRegKey(\n'
+                '      Ci.nsIWindowsRegKey.ROOT_KEY_CURRENT_USER,\n'
+                '      "Software\\\\Mozilla\\\\Firefox",\n'
+                '      `Uninstalled-${updateChannel}`\n'
+                '    );\n'
+            ),
+            "browser/components/installerprefs/InstallerPrefs.sys.mjs": (
+                '    return `Software\\\\${vendor}\\\\${app}\\\\Installer\\\\${installHash}`;\n'
+            ),
+            "toolkit/components/utils/WindowsInstallsInfo.sys.mjs": (
+                '    const subKeyName = `Software\\\\Mozilla\\\\${Services.appinfo.name}\\\\TaskBarIDs`;\n'
+            ),
+            "browser/moz.configure": (
+                'imply_option("MOZ_APP_VENDOR", "Mozilla")\n'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            F = Path(td)
+            for rel, body in files.items():
+                d = F / rel
+                d.parent.mkdir(parents=True, exist_ok=True)
+                d.write_text(body, encoding="utf-8")
+
+            touched = apply_win7_patches.patch_konfox_app_identity(F, dry_run=False)
+            self.assertEqual(len(touched), 11, touched)
+            self.assertEqual(apply_win7_patches.patch_konfox_app_identity(F, dry_run=False), [],
+                             "step 36 must be idempotent")
+            # Step 28b owns MOZ_APP_VENDOR; step 37's root depends on it.
+            apply_win7_patches.patch_konfox_profile_launcher_and_telemetry(F, dry_run=False)
+            t37 = apply_win7_patches.patch_konfox_registry_root(F, dry_run=False)
+            self.assertTrue(t37)
+            self.assertEqual(apply_win7_patches.patch_konfox_registry_root(F, dry_run=False), [],
+                             "step 37 must be idempotent")
+            self.assertEqual(apply_win7_patches.patch_konfox_app_identity(F, dry_run=False), [],
+                             "step 36 must stay idempotent after step 37")
+
+            # No functional Firefox identity token anywhere.
+            for rel in files:
+                if rel.endswith("nsis.py"):
+                    continue
+                body = (F / rel).read_text(encoding="utf-8")
+                for tok in ("FirefoxHTML", "FirefoxPDF", "FirefoxURL", "Firefox.URL"):
+                    self.assertNotIn(tok, body, f"{rel} still contains {tok}")
+                self.assertNotIn("Mozilla\\Firefox", body,
+                                 f"{rel} still points at a Firefox path")
+
+            # The four defines.
+            d = (F / "browser/installer/windows/nsis/defines.nsi.in").read_text(encoding="utf-8")
+            for name in ("AppName", "AppRegName", "DDEApplication", "BrandProductName"):
+                self.assertRegex(d, rf'!define\s+{name}\s+"Konfox"')
+
+            # Runtime must match NSIS.
+            self.assertIn('#define APP_REG_NAME_BASE L"Konfox-"',
+                          (F / "browser/components/shell/WindowsDefaultBrowser.cpp").read_text(encoding="utf-8"))
+            shell = (F / "browser/components/shell/nsWindowsShellService.cpp").read_text(encoding="utf-8")
+            for b in ("KonfoxURL", "KonfoxHTML", "KonfoxPDF"):
+                self.assertIn(f'FormatProgID(L"{b}"', shell)
+
+            # Data dirs are the single-component Konfox root; after step 37 the
+            # registry root is Software\Konfox\Konfox.
+            self.assertIn(r"$APPDATA\Konfox\installs.ini",
+                          (F / "toolkit/mozapps/installer/windows/nsis/common.nsh").read_text(encoding="utf-8"))
+            un_body = (F / "browser/installer/windows/nsis/uninstaller.nsi").read_text(encoding="utf-8")
+            self.assertIn(r'"Software\Konfox\Konfox" "Uninstalled-${UpdateChannel}"', un_body)
+            self.assertNotIn(r"Software\Mozilla", un_body)
+
+            # Legacy cleanup staged, included, and called from both sides.
+            inc = F / "browser/installer/windows/nsis/konfox-legacy-identity.nsh"
+            self.assertTrue(inc.is_file())
+            self.assertEqual(inc.read_bytes(),
+                             (ROOT / "scripts/nsis_sources/konfox-legacy-identity.nsh").read_bytes())
+            shared = (F / "browser/installer/windows/nsis/shared.nsh").read_text(encoding="utf-8")
+            self.assertIn("!include konfox-legacy-identity.nsh", shared)
+            self.assertIn('!insertmacro KonfoxCleanLegacyIdentity ""', shared)
+            self.assertIn('!insertmacro KonfoxCleanLegacyIdentity "un."',
+                          (F / "browser/installer/windows/nsis/uninstaller.nsi").read_text(encoding="utf-8"))
+            self.assertIn('"nsis/konfox-legacy-identity.nsh"',
+                          (F / "python/mozbuild/mozbuild/nsis.py").read_text(encoding="utf-8"))
+
+            # The identity checker accepts the result...
+            checker = ROOT / "scripts/check_app_identity.py"
+            r = subprocess.run([sys.executable, str(checker), str(F)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+            # ...and rejects renaming only the NSIS side.
+            wdb = F / "browser/components/shell/WindowsDefaultBrowser.cpp"
+            wdb.write_text('#define APP_REG_NAME_BASE L"Firefox-"\n', encoding="utf-8")
+            r = subprocess.run([sys.executable, str(checker), str(F)],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0,
+                                "checker must catch a one-sided rename")
+
+
+    def test_step37_konfox_registry_root(self) -> None:
+        r"""Step 37: every registry root becomes Software\Konfox\Konfox."""
+        # Upstream excerpts, one per registry shape step 37 has to move.
+        files = {
+            "browser/installer/windows/nsis/defines.nsi.in": (
+                '!define AppName               "Konfox"\n'
+                '!define MOZ_LAUNCHER_SUBKEY "Software\\Mozilla\\${AppName}\\Launcher"\n'
+            ),
+            "browser/installer/windows/nsis/installer.nsi": (
+                '  ${InitHashAppModelId} "$INSTDIR" "Software\\Mozilla\\${AppName}\\TaskBarIDs"\n'
+                '  ${RegCleanMain} "Software\\Mozilla"\n'
+                '  ReadRegStr $0 HKLM "Software\\mozilla.org\\Mozilla" "CurrentVersion"\n'
+                '  WriteRegDWORD HKCU "Software\\Mozilla\\${AppName}\\Installer\\$AppUserModelID" \\\n'
+            ),
+            "browser/installer/windows/nsis/uninstaller.nsi": (
+                '!define MaintUninstallKey \\\n'
+                '  "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MozillaMaintenanceService"\n'
+                'Function un.UninstallServiceIfNotUsed\n'
+                '  Push $0\n'
+                'FunctionEnd\n'
+                '  EnumRegKey $1 HKLM "Software\\Mozilla\\MaintenanceService" $0\n'
+                '  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "Mozilla-${AppName}-$AppUserModelID"\n'
+                '  WriteRegStr HKCU "Software\\Mozilla\\Konfox" "Uninstalled-${UpdateChannel}" "True"\n'
+            ),
+            "browser/installer/windows/nsis/shared.nsh": (
+                '  StrCpy $0 "Software\\Mozilla\\${BrandFullNameInternal}\\${AppVersion}$3 (${ARCH} ${AB_CD})\\Main"\n'
+                '  WriteRegDWORD HKLM "Software\\Mozilla\\MaintenanceService" "Attempted" 1\n'
+            ),
+            "browser/installer/windows/nsis/installer_helpers.nsh": (
+                '  ${GetFirstInstallPath} "Software\\Mozilla\\${BrandFullNameInternal}" ${Result}\n'
+            ),
+            "browser/installer/windows/nsis/uninstaller_helpers.nsh": (
+                '  ${InitHashAppModelId} "$INSTDIR" "Software\\Mozilla\\${AppName}\\TaskBarIDs"\n'
+            ),
+            "browser/installer/windows/nsis/stub.nsh": (
+                '  ${GetSingleInstallPath} "Software\\Mozilla\\${BrandFullNameInternal}" $0\n'
+            ),
+            "browser/installer/windows/nsis/telemetry.nsh": (
+                '  ReadRegDWORD $0 HKCU "Software\\Mozilla\\${BrandFullNameInternal}" \\\n'
+            ),
+            "toolkit/mozapps/installer/windows/nsis/common.nsh": (
+                '      EnumRegValue $1 HKCU "Software\\Mozilla\\${AppName}\\Notification Helper" $0\n'
+            ),
+            "widget/windows/WinTaskbar.cpp": (
+                '    regKey.AssignLiteral("Software\\\\Mozilla\\\\");\n'
+            ),
+            "browser/components/ReinstallCheck.sys.mjs": (
+                '    let uninstalledValue = lazy.WindowsRegistry.readRegKey(\n'
+                '      Ci.nsIWindowsRegKey.ROOT_KEY_CURRENT_USER,\n'
+                '      "Software\\\\Mozilla\\\\Firefox",\n'
+                '      `Uninstalled-${updateChannel}`\n'
+                '    );\n'
+                '    let removalSuccessful = lazy.WindowsRegistry.removeRegKey(\n'
+                '      Ci.nsIWindowsRegKey.ROOT_KEY_CURRENT_USER,\n'
+                '      "Software\\\\Mozilla\\\\Firefox",\n'
+                '      `Uninstalled-${updateChannel}`\n'
+                '    );\n'
+            ),
+            "toolkit/components/utils/WindowsInstallsInfo.sys.mjs": (
+                '    const subKeyName = `Software\\\\Mozilla\\\\${Services.appinfo.name}\\\\TaskBarIDs`;\n'
+            ),
+            "toolkit/mozapps/update/common/pathhash.cpp": (
+                '      L"SOFTWARE\\\\Mozilla\\\\"\n'
+            ),
+            "toolkit/mozapps/update/common/commonupdatedir.cpp": (
+                '  regPath.AutoAllocAndAssignSprintf(L"SOFTWARE\\\\Mozilla\\\\%S\\\\TaskBarIDs",\n'
+            ),
+            "toolkit/mozapps/update/common/updatehelper.h": (
+                '#  define BASE_SERVICE_REG_KEY L"SOFTWARE\\\\Mozilla\\\\MaintenanceService"\n'
+            ),
+            "toolkit/mozapps/update/UpdateService.sys.mjs": (
+                '      "SOFTWARE\\\\Mozilla\\\\MaintenanceService",\n'
+                '      "SOFTWARE\\\\Mozilla\\\\" + Services.appinfo.name + "\\\\32to64DidMigrate";\n'
+            ),
+            "toolkit/mozapps/update/UpdateTelemetry.sys.mjs": (
+                '        "SOFTWARE\\\\Mozilla\\\\MaintenanceService",\n'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            F = Path(td)
+            for rel, body in files.items():
+                d = F / rel
+                d.parent.mkdir(parents=True, exist_ok=True)
+                d.write_text(body, encoding="utf-8")
+
+            touched = apply_win7_patches.patch_konfox_registry_root(F, dry_run=False)
+            self.assertEqual(len(touched), len(files), touched)
+            self.assertEqual(apply_win7_patches.patch_konfox_registry_root(F, dry_run=False), [],
+                             "step 37 must be idempotent")
+
+            # No Mozilla-rooted registry path survives anywhere.
+            for rel in files:
+                body = (F / rel).read_text(encoding="utf-8")
+                self.assertNotIn("Software\\Mozilla", body, rel)
+                self.assertNotIn("SOFTWARE\\Mozilla", body, rel)
+                self.assertNotIn("Software\\mozilla.org", body, rel)
+                self.assertNotIn("MozillaMaintenanceService", body, rel)
+
+            un = (F / "browser/installer/windows/nsis/uninstaller.nsi").read_text(encoding="utf-8")
+            # The marker lands where ReinstallCheck.sys.mjs reads it.
+            self.assertIn(r'"Software\Konfox\Konfox" "Uninstalled-${UpdateChannel}"', un)
+            # The service uninstaller must never run: Könfox has no service.
+            self.assertRegex(un, r"Function un\.UninstallServiceIfNotUsed\n(?:  ;[^\n]*\n)*  Return\n")
+            self.assertIn(r"Uninstall\KonfoxMaintenanceService", un)
+            self.assertIn(r'"Konfox-${AppName}-$AppUserModelID"', un)
+
+            # Runtime derives the root from the same configure option.
+            self.assertIn(r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");',
+                          (F / "widget/windows/WinTaskbar.cpp").read_text(encoding="utf-8"))
+            rc = (F / "browser/components/ReinstallCheck.sys.mjs").read_text(encoding="utf-8")
+            self.assertIn(r"`Software\\${Services.appinfo.vendor}\\${AppConstants.MOZ_APP_NAME}`", rc)
+            self.assertEqual(rc.count("regPath,"), 2, "read and clear must use one key")
+            self.assertIn(r"`Software\\${Services.appinfo.vendor}\\${Services.appinfo.name}\\TaskBarIDs`",
+                          (F / "toolkit/components/utils/WindowsInstallsInfo.sys.mjs").read_text(encoding="utf-8"))
+            us = (F / "toolkit/mozapps/update/UpdateService.sys.mjs").read_text(encoding="utf-8")
+            self.assertIn(r'"SOFTWARE\\" + Services.appinfo.vendor + "\\" + '
+                          r'Services.appinfo.name + "\\32to64DidMigrate"', us)
+
+            # The legacy include carries the guarded marker cleanup.
+            inc = (ROOT / "scripts/nsis_sources/konfox-legacy-identity.nsh").read_text(encoding="utf-8")
+            self.assertIn('${If} $KonfoxForeignFirefox != "1"', inc)
+            self.assertIn(r'DeleteRegValue HKCU "Software\Mozilla\Firefox" "Uninstalled-${UpdateChannel}"', inc)
+            for name in ("Mozilla Firefox", "Nightly", "Firefox Developer Edition"):
+                self.assertIn(rf'"Software\Mozilla\{name}" "CurrentVersion"', inc)
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
