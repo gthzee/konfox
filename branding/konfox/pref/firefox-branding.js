@@ -28,11 +28,38 @@ pref("app.update.badgeWaitTime", 0);
 // Keep Nightly developer ergonomics.
 pref("devtools.selfxss.count", 5);
 
-// Windows 7 SP1 networking reliability:
-// - disable Nightly-only experimental WinRegistry/WinINet proxy change watcher
-// - disable HTTP/3 (QUIC/UDP) so Win7 uses fast, reliable HTTP/2 & HTTP/1.1 TCP
+// ---------------------------------------------------------------------------
+// Windows 7 SP1 networking
+// ---------------------------------------------------------------------------
+// HTTP/3 (QUIC over UDP) is ON, matching upstream.
+// History: this was shipped as false for Win7 UDP concerns, but that decision is
+// reversed. If UDP is blocked on the network, Firefox fails the QUIC attempt and
+// falls back to HTTP/2 over TCP automatically, so leaving it on costs nothing and
+// restores the speed benefit on networks that do support it. Note that
+// network.http.http3.enable only *permits* Alt-Svc upgrade; it does not force QUIC.
+pref("network.http.http3.enable", true);
+
+// NOTE on network.proxy.detect_system_proxy_changes: it is kept at false, but it
+// does NOT do what an earlier comment here claimed. Its only code reader is
+// toolkit/system/osxproxy/nsOSXSystemProxySettings.mm - it has no Windows
+// reader. On Windows the Internet-Settings KeyWatcher in
+// WindowsInternetFunctionsWrapper::Init() is created unconditionally, not gated
+// by this pref. Setting it is harmless; do not expect it to change Win7
+// behaviour.
 pref("network.proxy.detect_system_proxy_changes", false);
-pref("network.http.http3.enable", false);
+
+// Never let an unreliable OS/proxy signal take the browser offline. These three
+// make the "pages just do not load after a fresh install" class impossible:
+//   - type 0 = go direct, so the WinINet system-proxy reader is never consulted
+//     (Koenfox patches that reader for Win7; a home connection does not need it);
+//   - manage-offline-status false forces connectivity to "up" at startup, so the
+//     OS link heuristic can never mark the browser offline;
+//   - no WPAD, so there is no auto-detect probe that can hang on a network with
+//     nothing answering it.
+pref("network.proxy.type", 0);
+pref("network.manage-offline-status", false);
+pref("network.proxy.enable_wpad_over_dhcp", false);
+pref("network.proxy.system_wpad.allowed", false);
 
 // ---------------------------------------------------------------------------
 // Könfox: Completely disable all AI / ML / GenAI features and "AI Controls" UI
