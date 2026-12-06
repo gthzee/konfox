@@ -405,6 +405,32 @@ def check_app_identity(F: Path, konfox: Path | None) -> None:
         else:
             ok("registry root: no Mozilla-rooted registry path in uninstaller.nsi")
 
+    # 9c-ter. step-38 UI changes (HTTP/3, mobile promo, private-browsing colour).
+    import subprocess as _sp2
+    _uigate = Path(__file__).resolve().parent / "check_ui_changes.py"
+    _args = ["python3", str(_uigate), str(F)]
+    if konfox:
+        _args.append(str(konfox))
+    _r2 = _sp2.run(_args, capture_output=True, text=True)
+    if _r2.returncode != 0:
+        bad("UI changes: " + "; ".join(
+            l.strip()[5:] for l in _r2.stdout.splitlines() if "FAIL" in l))
+    else:
+        ok("UI changes: HTTP/3 on, mobile promo hidden, private browsing distinct")
+
+    # 9c-bis. no branding pref may be able to take the browser offline.
+    if konfox:
+        import subprocess as _sp
+        _gate = Path(__file__).resolve().parent / "check_branding_prefs.py"
+        _r = _sp.run(["python3", str(_gate), str(konfox)],
+                     capture_output=True, text=True)
+        if _r.returncode != 0:
+            bad("branding prefs: a pref can disconnect the browser\n" +
+                "\n".join("      " + l for l in _r.stdout.splitlines()
+                           if l.strip().startswith("FAIL")))
+        else:
+            ok("branding prefs: no pref can disconnect the browser")
+
     # 9d. no patch may reference a macro its translation unit may not receive.
     # This is the class that broke the build: WinTaskbar.cpp used MOZ_APP_VENDOR,
     # but widget/windows/moz.build never adds that DEFINES entry (only

@@ -122,6 +122,22 @@ def main() -> int:
             d.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(s, d)
             n += 1
+    # Step 38: AppMenu mobile promo + private-browsing icon recolour.
+    ui = args.nsis_ref.parent / "ui"
+    ui_map = (
+        ("appmenu-viewcache.inc.xhtml",
+         "browser/base/content/appmenu-viewcache.inc.xhtml"),
+        ("indicator-private-browsing.svg",
+         "toolkit/themes/shared/icons/indicator-private-browsing.svg"),
+        ("pbm-logo.svg", "browser/themes/shared/privatebrowsing/pbm-logo.svg"),
+    )
+    for src, rel in ui_map:
+        s = ui / src
+        if s.is_file():
+            d = F / rel
+            d.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(s, d)
+            n += 1
     if not (args.nsis_ref / "uninstaller.nsi").is_file():
         print(f"  ! NSIS refs missing in {args.nsis_ref}; "
               f"run scripts/fetch_nsis_refs.py to exercise step 35")

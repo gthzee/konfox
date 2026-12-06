@@ -31,6 +31,7 @@ import argparse
 import re
 import shutil
 import struct
+import sys
 import subprocess
 from pathlib import Path
 
@@ -356,6 +357,31 @@ def maybe_rasterize_icons(target_branding: Path, overlay_files: set[str]) -> Non
                 ico_path = target_branding / ico_name
                 if ico_path.exists():
                     subprocess.run([magick, *ico_sources, str(ico_path)], check=True)
+            # pbmode.ico is compiled into private_browsing.exe (pbproxy.rc
+            # IDI_APPICON) and used as IDI_PBMODE by splash.rc. If it is left
+            # alone here it silently keeps the *previous* artwork and a private
+            # window becomes indistinguishable from a normal one. Recolour it
+            # from the freshly regenerated firefox.ico so the two can never
+            # drift apart, and fall back to the shipped asset if the recolour
+            # helper cannot run.
+            pb_ico = target_branding / "pbmode.ico"
+            recoloured = False
+            helper = Path(__file__).resolve().parent / "make_private_icon.py"
+            if helper.is_file():
+                r = subprocess.run(
+                    [sys.executable, str(helper),
+                     "--source", str(target_branding / "firefox.ico"),
+                     "--out", str(pb_ico)],
+                    capture_output=True, text=True,
+                )
+                recoloured = r.returncode == 0
+                if not recoloured:
+                    print("[konfox-branding] make_private_icon.py failed; "
+                          "keeping the shipped pbmode.ico")
+            if not recoloured and not pb_ico.exists():
+                raise SystemExit(
+                    "pbmode.ico is missing and could not be regenerated; "
+                    "private_browsing.exe would ship with no icon")
             print("[konfox-branding] Regenerated Windows .ico files from Könfox SVG.")
 
     print(f"[konfox-branding] Rasterized {generated} PNG assets from about-logo.svg.")

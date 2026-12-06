@@ -5728,6 +5728,67 @@ def patch_konfox_ux_and_amo_compat(firefox_dir: Path, dry_run: bool) -> list[str
         marker="[Könfox] Hide Report broken site from AppMenu",
     )
 
+    # 31b-2. Remove the "Get Firefox for Android or iOS" promo under Account.
+    # The node is HIDDEN, not deleted: browser-sync.js does
+    #     const mobileBtn = PanelMultiView.getViewNode(document, "...-get-firefox-mobile");
+    #     btn.after(mobileBtn); mobileBtn.hidden = ...;
+    # so removing it from the DOM would throw on `mobileBtn.hidden` and break the
+    # whole account panel. hidden + display:none survives every code path that
+    # re-shows it (sync off, signed out, sync-off card) because CSS wins.
+    _edit(
+        "browser/base/content/appmenu-viewcache.inc.xhtml",
+        [
+            (
+                '        <toolbarbutton id="PanelUI-fxa-menu-get-firefox-mobile"\n'
+                '                       class="subviewbutton subviewbutton-iconic"\n'
+                '                       data-l10n-id="fxa-menu-get-firefox-mobile"\n'
+                '                       hidden="true"/>',
+                '        <!-- [Könfox] Hide "Get Firefox for Android or iOS" promo.\n'
+                '             Kept in the DOM: browser-sync.js moves this node and sets\n'
+                '             .hidden on it, so deleting it would throw. -->\n'
+                '        <toolbarbutton id="PanelUI-fxa-menu-get-firefox-mobile"\n'
+                '                       class="subviewbutton subviewbutton-iconic"\n'
+                '                       data-l10n-id="fxa-menu-get-firefox-mobile"\n'
+                '                       hidden="true"\n'
+                '                       style="display: none;"/>',
+            ),
+        ],
+        marker="[Könfox] Hide \"Get Firefox for Android or iOS\" promo",
+    )
+
+    # 31b-3. Give private browsing its own icon colour.
+    # The indicator SVG hard-codes fill="#8000D7" (Firefox purple) and contains no
+    # context-fill/context-stroke, so a CSS `fill:` or -moz-context-properties
+    # override does NOTHING. The colour has to be changed in the SVG itself.
+    # We keep the shield shape and recolour the circle + the two eye slits to a
+    # distinct Könfox red, leaving the inner shield white.
+    _edit(
+        "toolkit/themes/shared/icons/indicator-private-browsing.svg",
+        [
+            ('<circle fill="#8000D7" cx="10" cy="10" r="9.5"/>',
+             '<circle fill="#C4362F" cx="10" cy="10" r="9.5"/>'),
+            ('<path fill="#8000D7" d="M6.625 8.553c',
+             '<path fill="#C4362F" d="M6.625 8.553c'),
+            ('<path fill="#8000D7" d="M13.375 8.553c',
+             '<path fill="#C4362F" d="M13.375 8.553c'),
+        ],
+        marker='fill="#C4362F" cx="10" cy="10" r="9.5"',
+    )
+
+    # The toolbar button uses a different asset, pbm-logo.svg. Its circle is
+    # "context-fill #7338e2" (the #7338e2 is a fallback), so recolouring it needs
+    # both the fallback and the context-fill value changed, plus the gradient the
+    # glyph uses. Patch the two colour literals so it matches the indicator.
+    _edit(
+        "browser/themes/shared/privatebrowsing/pbm-logo.svg",
+        [
+            ('fill="context-fill #7338e2"', 'fill="context-fill #C4362F"'),
+            ('<stop offset="1" stop-color="#d7bfff"/>',
+             '<stop offset="1" stop-color="#f6d5d2"/>'),
+        ],
+        marker='fill="context-fill #C4362F"',
+    )
+
     # 31c. Size Könfox logo cleanly above "Tidy up your tabs" in Tab Groups panel
     _edit(
         "browser/themes/shared/tabbrowser/tab-groups-list.css",

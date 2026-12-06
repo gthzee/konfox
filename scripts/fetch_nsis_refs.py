@@ -52,6 +52,13 @@ IDENT_FILES = {
     "UpdateTelemetry.sys.mjs": "toolkit/mozapps/update/UpdateTelemetry.sys.mjs",
     "moz.configure": "browser/moz.configure",
 }
+# Step 38: AppMenu mobile promo + private-browsing icon colour.
+UIFILES = {
+    "appmenu-viewcache.inc.xhtml": "browser/base/content/appmenu-viewcache.inc.xhtml",
+    "indicator-private-browsing.svg":
+        "toolkit/themes/shared/icons/indicator-private-browsing.svg",
+    "pbm-logo.svg": "browser/themes/shared/privatebrowsing/pbm-logo.svg",
+}
 PY_FILES = {
     "nsis.py": "python/mozbuild/mozbuild/nsis.py",
     "preprocessor.py": "python/mozbuild/mozbuild/preprocessor.py",
@@ -80,6 +87,8 @@ def main() -> int:
     jobs += [("browser/installer/windows/Makefile.in", ref / "Makefile.in")]
     jobs += [(remote, ref.parent / "ident" / local)
              for local, remote in IDENT_FILES.items()]
+    jobs += [(remote, ref.parent / "ui" / local)
+             for local, remote in UIFILES.items()]
 
     failed = []
     for remote, local in jobs:

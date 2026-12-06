@@ -1395,7 +1395,7 @@ class KonfoxToolchainTests(unittest.TestCase):
 
             bjs = (root / "branding/konfox/pref/firefox-branding.js").read_text(encoding="utf-8")
             for key in (
-                'pref("network.http.http3.enable", false);',
+                'pref("network.http.http3.enable", true);',
                 'pref("browser.launcherProcess.enabled", false);',
                 'pref("datareporting.policy.dataSubmissionEnabled", false);',
                 'pref("datareporting.healthreport.uploadEnabled", false);',
@@ -1508,7 +1508,7 @@ class KonfoxToolchainTests(unittest.TestCase):
         bjs = (brand_dir / "pref" / "firefox-branding.js").read_text(encoding="utf-8")
         self.assertIn('pref("app.update.url.manual", "https://github.com/gthzee/konfox/releases");', bjs)
         self.assertIn('pref("app.releaseNotesURL.aboutDialog", "https://github.com/gthzee/konfox/releases");', bjs)
-        self.assertIn('pref("network.http.http3.enable", false);', bjs)
+        self.assertIn('pref("network.http.http3.enable", true);', bjs)
 
         # 2. Verify NSIS BMP headers (24-bit uncompressed RGB) & exact pixel dimensions
         for fname, exp_w, exp_h in (
@@ -1632,7 +1632,7 @@ class KonfoxToolchainTests(unittest.TestCase):
         # 1. Verify sponsor-removal & moreFromMozilla=false prefs in firefox-branding.js
         bjs = (ROOT / "branding/konfox/pref/firefox-branding.js").read_text(encoding="utf-8")
         for pref_line in (
-            'pref("network.http.http3.enable", false);',
+            'pref("network.http.http3.enable", true);',
             'pref("browser.newtabpage.activity-stream.showSponsored", false);',
             'pref("browser.newtabpage.activity-stream.system.showSponsored", false);',
             'pref("browser.newtabpage.activity-stream.showSponsoredTopSites", false);',
@@ -2064,7 +2064,7 @@ class KonfoxToolchainTests(unittest.TestCase):
             # Branding prefs check
             bjs = (brand_dir / "pref/firefox-branding.js").read_text(encoding="utf-8")
             self.assertIn('pref("general.useragent.compatMode.firefox", true);', bjs)
-            self.assertIn('pref("network.http.http3.enable", false);', bjs)
+            self.assertIn('pref("network.http.http3.enable", true);', bjs)
             self.assertIn('pref("browser.tabs.hoverPreview.showThumbnails", true);', bjs)
 
     def test_win7_mfcdm_delayload_and_release_assets(self) -> None:
@@ -2911,6 +2911,188 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0,
                                 "the macro gate must reject MOZ_APP_VENDOR")
             self.assertIn("MOZ_APP_VENDOR", r.stdout)
+
+    def test_no_branding_pref_can_disconnect_the_browser(self) -> None:
+        r"""Build #38 shipped with the network apparently off after a fresh install.
+
+        The compiled defaults in that build were the upstream ones
+        (network.manage-offline-status=true, network.proxy.type=5), so the shipped
+        branding file must now set them to safe values explicitly. Absence is not
+        safe: absence means the upstream default applies.
+        """
+        import subprocess as sp
+
+        gate = ROOT / "scripts/check_branding_prefs.py"
+
+        # 1. the fork's own branding file must pass
+        r = sp.run(["python3", str(gate), str(ROOT)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout[-800:])
+        self.assertIn("no branding pref can disconnect", r.stdout)
+
+        # 2. the prefs that made #38 look offline must be set explicitly
+        brand = (ROOT / "branding/konfox/pref/firefox-branding.js").read_text(encoding="utf-8")
+        self.assertIn('pref("network.proxy.type", 0);', brand)
+        self.assertIn('pref("network.manage-offline-status", false);', brand)
+        self.assertIn('pref("network.proxy.enable_wpad_over_dhcp", false);', brand)
+        self.assertIn('pref("network.proxy.system_wpad.allowed", false);', brand)
+
+        # 3. the gate must reject a file that omits them (= upstream defaults)
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "branding/konfox/pref"
+            d.mkdir(parents=True)
+            (d / "firefox-branding.js").write_text(
+                'pref("network.http.http3.enable", false);\n', encoding="utf-8")
+            r2 = sp.run(["python3", str(gate), td], capture_output=True, text=True)
+            self.assertNotEqual(r2.returncode, 0,
+                                "absence of the offline prefs must fail the gate")
+            self.assertIn("network.manage-offline-status", r2.stdout)
+
+        # 4. and it must reject the dangerous explicit values
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "branding/konfox/pref"
+            d.mkdir(parents=True)
+            (d / "firefox-branding.js").write_text(
+                'pref("network.proxy.type", 5);\n'
+                'pref("network.manage-offline-status", true);\n', encoding="utf-8")
+            r3 = sp.run(["python3", str(gate), td], capture_output=True, text=True)
+            self.assertNotEqual(r3.returncode, 0, "dangerous values must be rejected")
+
+    def test_step38_ui_http3_mobile_promo_and_private_icon(self) -> None:
+        r"""Step 38: re-enable HTTP/3, hide the mobile promo, recolour private mode.
+
+        The mobile promo must be hidden rather than deleted: browser-sync.js calls
+        PanelMultiView.getViewNode() for it and sets .hidden, so a missing node
+        throws. The private-browsing SVG hard-codes its fill and has no
+        context-fill, so CSS cannot recolour it.
+        """
+        import subprocess as sp
+
+        # 1. HTTP/3 enabled in the shipped branding prefs
+        brand = (ROOT / "branding/konfox/pref/firefox-branding.js").read_text(encoding="utf-8")
+        self.assertIn('pref("network.http.http3.enable", true);', brand)
+        self.assertNotIn('pref("network.http.http3.enable", false);', brand)
+
+        files = {
+            "browser/base/content/appmenu-viewcache.inc.xhtml": (
+                '        <toolbarbutton id="PanelUI-fxa-menu-get-firefox-mobile"\n'
+                '                       class="subviewbutton subviewbutton-iconic"\n'
+                '                       data-l10n-id="fxa-menu-get-firefox-mobile"\n'
+                '                       hidden="true"/>\n'
+            ),
+            "toolkit/themes/shared/icons/indicator-private-browsing.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20">\n'
+                '  <circle fill="#8000D7" cx="10" cy="10" r="9.5"/>\n'
+                '  <path fill="#FFFFFF" d="M1"/>\n'
+                '  <path fill="#8000D7" d="M6.625 8.553c"/>\n'
+                '  <path fill="#8000D7" d="M13.375 8.553c"/>\n'
+                '</svg>\n'
+            ),
+            "browser/themes/shared/privatebrowsing/pbm-logo.svg": (
+                '<svg xmlns="http://www.w3.org/2000/svg">\n'
+                '  <circle cx="24" cy="24" r="24" fill="context-fill #7338e2"/>\n'
+                '  <stop offset="1" stop-color="#d7bfff"/>\n'
+                '</svg>\n'
+            ),
+        }
+        with tempfile.TemporaryDirectory() as td:
+            F = Path(td)
+            for rel, body in files.items():
+                d = F / rel
+                d.parent.mkdir(parents=True, exist_ok=True)
+                d.write_text(body, encoding="utf-8")
+
+            # The step-38 edits live in patch_konfox_ux_and_amo_compat.
+            apply_win7_patches.patch_konfox_ux_and_amo_compat(F, dry_run=False)
+
+            gate = ROOT / "scripts/check_ui_changes.py"
+            r = sp.run(["python3", str(gate), str(F), str(ROOT)],
+                       capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout[-900:])
+
+            # the node must survive with the id intact
+            appmenu = (F / "browser/base/content/appmenu-viewcache.inc.xhtml").read_text(encoding="utf-8")
+            self.assertIn('id="PanelUI-fxa-menu-get-firefox-mobile"', appmenu)
+            self.assertIn("display: none", appmenu)
+
+            svg = (F / "toolkit/themes/shared/icons/indicator-private-browsing.svg").read_text(encoding="utf-8")
+            self.assertNotIn("#8000D7", svg)
+            self.assertEqual(svg.count("#C4362F"), 3)
+
+    def test_private_browsing_exe_icon_is_a_distinct_recolour(self) -> None:
+        r"""pbmode.ico must not be a copy of firefox.ico, and must stay well-formed.
+
+        pbmode.ico is compiled into private_browsing.exe (pbproxy.rc
+        IDI_APPICON) and is IDI_PBMODE in splash.rc. It shipped byte-identical to
+        firefox.ico, so Windows drew the same icon for a private window. The
+        robust way to recolour it is to patch pixels and keep the container
+        byte-for-byte: Mozilla's ICO has 4 entries, 32bpp DIBs for 16/32/48 and
+        a PNG for 256. Pillow's own save(sizes=...) instead writes planes=0 and
+        PNG everywhere - a different artefact - so this test pins the structure
+        as well as the colour.
+        """
+        import struct
+        import subprocess as sp
+
+        brand = ROOT / "branding/konfox"
+        app = (brand / "firefox.ico").read_bytes()
+        priv = (brand / "pbmode.ico").read_bytes()
+        self.assertNotEqual(app, priv, "pbmode.ico must differ from firefox.ico")
+
+        reserved, ico_type, count = struct.unpack_from("<HHH", priv, 0)
+        self.assertEqual((reserved, ico_type), (0, 1))
+        self.assertEqual(count, 4)
+
+        sizes, prev_end = [], 6 + 16 * count
+        for i in range(count):
+            (wb, _hb, _c, _r, planes, bits, size,
+             off) = struct.unpack_from("<BBBBHHII", priv, 6 + i * 16)
+            sizes.append(256 if wb == 0 else wb)
+            self.assertEqual(planes, 1, "planes must stay 1 as in Mozilla's ICO")
+            self.assertEqual(bits, 32, "entries must stay 32bpp")
+            self.assertEqual(off, prev_end, "entries must stay contiguous")
+            self.assertGreater(size, 0)
+            prev_end = off + size
+        self.assertEqual(prev_end, len(priv), "no trailing bytes")
+        self.assertEqual(sorted(sizes), [16, 32, 48, 256])
+
+        # the 16/32/48 entries are BMP (not PNG), the 256 entry is PNG - as shipped
+        for i in range(count):
+            (wb, _hb, _c, _r, _p, _b, _s, off) = struct.unpack_from(
+                "<BBBBHHII", priv, 6 + i * 16)
+            is_png = priv[off:off + 8] == b"\x89PNG\r\n\x1a\n"
+            self.assertEqual(is_png, wb == 0,
+                             f"{256 if wb == 0 else wb}px entry has wrong format")
+
+        # the tiles must differ too - those drive the Start-menu/desktop entry
+        for private, src_name in (
+            ("PrivateBrowsing_70.png", "VisualElements_70.png"),
+            ("PrivateBrowsing_150.png", "VisualElements_150.png"),
+        ):
+            self.assertNotEqual(
+                (brand / private).read_bytes(), (brand / src_name).read_bytes(),
+                f"{private} must differ from {src_name}")
+
+        # and the generator's own verification must pass
+        r = sp.run(["python3", str(ROOT / "scripts/make_private_icon.py"), "--check"],
+                   capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout[-900:])
+
+    def test_apply_branding_regenerates_pbmode_when_rasterizing(self) -> None:
+        r"""The SVG-fallback path must not leave pbmode.ico stale.
+
+        maybe_rasterize_icons() rebuilds firefox.ico from default*.png when the
+        pre-generated assets are absent. If it regenerates the app icon but not
+        the private icon, pbmode.ico silently keeps the old artwork and a private
+        window becomes indistinguishable again. It must therefore invoke the
+        recolour helper on the freshly written firefox.ico.
+        """
+        src = (ROOT / "scripts/apply_branding.py").read_text(encoding="utf-8")
+        self.assertIn("make_private_icon.py", src)
+        self.assertIn("pbmode.ico", src)
+        # the helper must expose the source/out interface apply_branding relies on
+        helper = (ROOT / "scripts/make_private_icon.py").read_text(encoding="utf-8")
+        for flag in ("--source", "--out", "--color", "--check"):
+            self.assertIn(flag, helper, f"make_private_icon.py lost {flag}")
 
 
 if __name__ == "__main__":
