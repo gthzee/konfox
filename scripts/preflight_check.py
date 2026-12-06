@@ -405,6 +405,36 @@ def check_app_identity(F: Path, konfox: Path | None) -> None:
         else:
             ok("registry root: no Mozilla-rooted registry path in uninstaller.nsi")
 
+    # 9d. no patch may reference a macro its translation unit may not receive.
+    # This is the class that broke the build: WinTaskbar.cpp used MOZ_APP_VENDOR,
+    # but widget/windows/moz.build never adds that DEFINES entry (only
+    # mozglue/misc, toolkit/xre, backgroundtasks and defaultagent do), and it is
+    # absent from mozilla-config.h.in.
+    #
+    # MOZ_APP_BASENAME is deliberately NOT banned: it is an upstream use in
+    # toolkit/mozapps/update/common/commonupdatedir.cpp:580, defined by that
+    # directory's own moz.build:93. Only MOZ_APP_VENDOR / MOZ_APP_NAME /
+    # MOZ_APP_DISPLAYNAME are per-directory defines that a patch must not add.
+    PER_DIR_ONLY = ("MOZ_APP_VENDOR", "MOZ_APP_NAME", "MOZ_APP_DISPLAYNAME")
+    for rel in ("widget/windows/WinTaskbar.cpp",
+                "toolkit/mozapps/update/common/pathhash.cpp",
+                "toolkit/mozapps/update/common/commonupdatedir.cpp",
+                "toolkit/mozapps/update/common/updatehelper.h",
+                "toolkit/mozapps/update/common/updatecommon.cpp"):
+        f = F / rel
+        if not f.is_file():
+            continue
+        txt = f.read_text(encoding="utf-8")
+        # In JS these names are AppConstants.<NAME> properties, not macros.
+        if rel.endswith((".mjs", ".js")):
+            continue
+        bad_macros = [m for m in PER_DIR_ONLY if m in txt]
+        if bad_macros:
+            bad(f"{rel}: references {bad_macros}; that per-directory DEFINES "
+                "entry is not guaranteed here and the TU may not compile")
+        else:
+            ok(f"{rel}: no per-directory-only MOZ_APP_* macro referenced")
+
 
 def main() -> int:
     ap = argparse.ArgumentParser()

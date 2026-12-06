@@ -2832,9 +2832,11 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn(r"Uninstall\KonfoxMaintenanceService", un)
             self.assertIn(r'"Konfox-${AppName}-$AppUserModelID"', un)
 
-            # Runtime derives the root from the same configure option.
-            self.assertIn(r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");',
-                          (F / "widget/windows/WinTaskbar.cpp").read_text(encoding="utf-8"))
+            # Runtime uses the literal root; MOZ_APP_VENDOR is NOT defined in
+            # widget/windows/moz.build and does not compile there.
+            wt = (F / "widget/windows/WinTaskbar.cpp").read_text(encoding="utf-8")
+            self.assertIn(r'regKey.AssignLiteral("Software\\Konfox\\");', wt)
+            self.assertNotIn("MOZ_APP_VENDOR", wt)
             rc = (F / "browser/components/ReinstallCheck.sys.mjs").read_text(encoding="utf-8")
             self.assertIn(r"`Software\\${Services.appinfo.vendor}\\${AppConstants.MOZ_APP_NAME}`", rc)
             self.assertEqual(rc.count("regPath,"), 2, "read and clear must use one key")
@@ -2851,6 +2853,64 @@ class KonfoxToolchainTests(unittest.TestCase):
             for name in ("Mozilla Firefox", "Nightly", "Firefox Developer Edition"):
                 self.assertIn(rf'"Software\Mozilla\{name}" "CurrentVersion"', inc)
 
+    def test_no_patch_introduces_a_macro_the_tu_may_not_receive(self) -> None:
+        r"""Regression: the reported build failure must be impossible to reintroduce.
+
+        widget/windows/WinTaskbar.cpp used MOZ_APP_VENDOR, but that macro is a
+        per-directory DEFINES entry added only by mozglue/misc, toolkit/xre,
+        backgroundtasks and defaultagent - not by widget/windows/moz.build - and
+        it is absent from mozilla-config.h.in. The build failed with
+        "error: expected ')'".
+        """
+        import subprocess as sp
+
+        # Drive the real patcher over a minimal tree, then assert the result.
+        with tempfile.TemporaryDirectory() as td:
+            F = Path(td)
+            wt = F / "widget/windows/WinTaskbar.cpp"
+            wt.parent.mkdir(parents=True)
+            wt.write_text(
+                '    regKey.AssignLiteral("Software\\\\Mozilla\\\\");\n'
+                '    AppendASCIItoUTF16(appName, regKey);\n'
+                '    regKey.AppendLiteral("\\\\TaskBarIDs");\n',
+                encoding="utf-8",
+            )
+            apply_win7_patches.patch_konfox_registry_root(F, dry_run=False)
+            body = wt.read_text(encoding="utf-8")
+
+        # 1. the patched file must not reference the macro at all
+        self.assertNotIn(
+            "MOZ_APP_VENDOR", body,
+            "WinTaskbar.cpp must not use MOZ_APP_VENDOR; widget/windows/moz.build "
+            "does not define it",
+        )
+        # 2. it must use the literal vendor, with the app half from GetName()
+        self.assertIn(r'regKey.AssignLiteral("Software\\Konfox\\");', body)
+        self.assertIn("AppendASCIItoUTF16(appName, regKey)", body)
+
+        # 3. the gate must actually reject a tree that reintroduces it
+        with tempfile.TemporaryDirectory() as td2:
+            pristine = Path(td2) / "pristine"
+            broken = Path(td2) / "broken"
+            for root_dir in (pristine, broken):
+                d = root_dir / "widget/windows"
+                d.mkdir(parents=True)
+                d.joinpath("WinTaskbar.cpp").write_text(
+                    '    regKey.AssignLiteral("Software\\\\Konfox\\\\");\n',
+                    encoding="utf-8",
+                )
+            (broken / "widget/windows/WinTaskbar.cpp").write_text(
+                '    regKey.AssignLiteral("Software\\\\" MOZ_APP_VENDOR "\\\\");\n',
+                encoding="utf-8",
+            )
+            r = sp.run(
+                ["python3", str(ROOT / "scripts/check_patch_only_strings.py"),
+                 str(pristine), str(broken)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(r.returncode, 0,
+                                "the macro gate must reject MOZ_APP_VENDOR")
+            self.assertIn("MOZ_APP_VENDOR", r.stdout)
 
 
 if __name__ == "__main__":

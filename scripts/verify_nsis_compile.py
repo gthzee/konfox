@@ -337,6 +337,33 @@ def main():
                     raise SystemExit(f"locale string not generated: {token}")
             print("[patched] localized strings: OK")
 
+            # Source-level gates that a string diff cannot cover. These exist
+            # because a real build failed on widget/windows/WinTaskbar.cpp using
+            # MOZ_APP_VENDOR, a macro widget/windows/moz.build never defines.
+            import subprocess as _sp
+            HERE = Path(__file__).resolve().parent
+            # p_cfg is <work>/patched-<feats>/cfg; the source tree staged by
+            # stage() is <work>/patched-<feats>/src.
+            patched_src = p_cfg.parent / "src"
+            baseline_src = base_cfg.parent / "src"
+            for label, cmd in (
+                ("macro-resolution gate",
+                 ["python3", str(HERE / "check_patch_only_strings.py"),
+                  str(baseline_src), str(patched_src)]),
+                ("C++/ESM syntax gate",
+                 ["python3", str(HERE / "cpp_compile_check.py"),
+                  str(patched_src)]),
+            ):
+                r = _sp.run(cmd, capture_output=True, text=True)
+                tail = [ln for ln in r.stdout.splitlines()
+                        if ln.startswith(("PASS", "FAIL", "SKIP"))]
+                print(f"[patched] {label}: "
+                      f"{tail[-1] if tail else 'rc=%d %s' % (r.returncode, r.stderr.strip()[:120])}")
+                if r.returncode != 0:
+                    print(f"[patched] {label}: FAIL")
+                    print(r.stdout[-1500:])
+                    results["patched-all"] = 1
+
     print("\n===== summary =====")
     for k, v in results.items():
         print(f"  {k}: {'PASS' if v == 0 else 'FAIL'}")

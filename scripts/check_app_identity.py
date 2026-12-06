@@ -11,7 +11,7 @@ coupling and asserts no functional Firefox or Mozilla identity token survives.
 Coupling checked:
   defines.nsi.in AppRegName        <-> WindowsDefaultBrowser.cpp APP_REG_NAME_BASE
   NSIS <Base>HTML/PDF/URL ProgIDs  <-> nsWindowsShellService.cpp FormatProgID bases
-  NSIS Software\\Konfox\\${AppName} <-> WinTaskbar.cpp "Software\\" MOZ_APP_VENDOR
+  NSIS Software\\Konfox\\${AppName} <-> WinTaskbar.cpp literal "Software\\Konfox\\"
   NSIS Uninstalled-<channel> key   <-> ReinstallCheck.sys.mjs Software\\<vendor>\\<app>
   NSIS TaskBarIDs key              <-> WindowsInstallsInfo.sys.mjs
   NSIS data dirs                   <-> %APPDATA%\\Konfox / %LOCALAPPDATA%\\Konfox
@@ -298,21 +298,25 @@ def main() -> int:
         else:
             ok(f"NSIS reinstall marker -> {m.group(1)}")
 
-    # WinTaskbar must derive the same root from MOZ_APP_VENDOR.
+    # WinTaskbar must use the Konfox root as a LITERAL.
+    # MOZ_APP_VENDOR is not usable here: it is only a per-directory DEFINES
+    # entry (mozglue/misc, toolkit/xre, backgroundtasks, defaultagent) and is
+    # absent from mozilla-config.h.in, so widget/windows cannot see it and the
+    # build fails with "error: expected ')'". Assert the literal *and* reject
+    # the macro form, so this can never regress into an uncompilable tree.
     p = F / "widget/windows/WinTaskbar.cpp"
     if p.is_file():
         wt = p.read_text(encoding="utf-8")
-        if r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");' in wt:
-            ok("WinTaskbar.cpp derives the registry root from MOZ_APP_VENDOR")
+        if "MOZ_APP_VENDOR" in wt:
+            bad("WinTaskbar.cpp references MOZ_APP_VENDOR; widget/windows/moz.build "
+                "does not define it, so this does not compile")
         elif r'regKey.AssignLiteral("Software\\Konfox\\");' in wt:
             ok("WinTaskbar.cpp uses the literal Konfox registry root")
         else:
-            bad("WinTaskbar.cpp: TaskBarIDs root is neither MOZ_APP_VENDOR nor Konfox "
+            bad("WinTaskbar.cpp: TaskBarIDs root is not Software\\Konfox\\ "
                 "(NSIS and the taskbar AUMID lookup would disagree)")
-    else:
-        bad("widget/windows/WinTaskbar.cpp missing")
 
-    # MOZ_APP_VENDOR must actually be Konfox, or the derivation above is wrong.
+    # The literal above is only correct while configure agrees.
     p = F / "browser/moz.configure"
     if p.is_file():
         ct = p.read_text(encoding="utf-8")

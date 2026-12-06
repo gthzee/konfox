@@ -83,11 +83,16 @@ CASES = [
      r'"Software\Konfox\${AppName}\TaskBarIDs"',
      r'"Software\Mozilla\${AppName}\TaskBarIDs"'),
     ("taskbar runtime root reverted to Mozilla", TASKBAR,
-     r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");',
+     r'regKey.AssignLiteral("Software\\Konfox\\");',
      r'regKey.AssignLiteral("Software\\Mozilla\\");'),
     ("taskbar runtime root points at a third vendor", TASKBAR,
-     r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");',
+     r'regKey.AssignLiteral("Software\\Konfox\\");',
      r'regKey.AssignLiteral("Software\\SomeoneElse\\");'),
+    # Regression guard for an actual reported build failure: MOZ_APP_VENDOR is
+    # not a define in widget/windows, so this form yields "error: expected ')'".
+    ("taskbar root uses the undeclared MOZ_APP_VENDOR macro", TASKBAR,
+     r'regKey.AssignLiteral("Software\\Konfox\\");',
+     r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");'),
     ("MOZ_APP_VENDOR reverted, so the derived root no longer matches NSIS", MOZCONFIG,
      'imply_option("MOZ_APP_VENDOR", "Konfox")',
      'imply_option("MOZ_APP_VENDOR", "Mozilla")'),

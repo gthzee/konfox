@@ -7796,7 +7796,7 @@ def patch_konfox_registry_root(firefox_dir: Path, dry_run: bool) -> list[str]:
 
       Software\Konfox\${AppName}\TaskBarIDs   <-> WinTaskbar.cpp
                                                   GenerateAppUserModelID(), now
-                                                  "Software\\" MOZ_APP_VENDOR "\\"
+                                                  "Software\\Konfox\\" + GetName()
       Software\Konfox\${AppName}\Installer\.. <-> InstallerPrefs.sys.mjs (already
                                                   correct; verified, not edited)
       Software\Konfox\Konfox Uninstalled-<ch> <-> ReinstallCheck.sys.mjs, now
@@ -7894,15 +7894,22 @@ def patch_konfox_registry_root(firefox_dir: Path, dry_run: bool) -> list[str]:
                 touched.append("browser/installer/windows/nsis/uninstaller.nsi")
 
     # --- 37c. runtime: taskbar AUMID root ---------------------------------
-    # MOZ_APP_VENDOR is a C++ string macro from mozilla-config.h, already used
-    # this way by mozglue/misc/PreXULSkeletonUI.cpp, so the root cannot drift
-    # away from the configure option.
+    # Use a literal vendor, NOT the MOZ_APP_VENDOR macro. That macro is only a
+    # per-directory DEFINES entry, added explicitly in mozglue/misc/moz.build,
+    # toolkit/xre/moz.build, toolkit/components/backgroundtasks/moz.build and
+    # toolkit/mozapps/defaultagent/moz.build. widget/windows/moz.build does NOT
+    # add it, and it is not in mozilla-config.h.in, so referencing it here is a
+    # use of an undeclared identifier -> "error: expected ')'".
+    # The literal is safe as long as it agrees with browser/moz.configure
+    # (MOZ_APP_VENDOR="Konfox"), which check_app_identity.py asserts, and the
+    # app component stays derived from GetName() (== MOZ_APP_BASENAME, set by
+    # --with-app-basename=Konfox), so both halves track the configure options.
     p = firefox_dir / "widget/windows/WinTaskbar.cpp"
     if p.is_file():
         orig = p.read_text(encoding="utf-8")
         patched = orig.replace(
             r'regKey.AssignLiteral("Software\\Mozilla\\");',
-            r'regKey.AssignLiteral("Software\\" MOZ_APP_VENDOR "\\");',
+            r'regKey.AssignLiteral("Software\\Konfox\\");',
         )
         patched = patched.replace(
             "// under (HKLM||HKCU)/Software/Mozilla/Firefox/TaskBarIDs. If for any reason",
