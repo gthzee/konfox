@@ -18,6 +18,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -100,6 +101,21 @@ def build_synthetic_pe64(imports: list[tuple[str, list[str]]]) -> bytes:
 
 
 class KonfoxToolchainTests(unittest.TestCase):
+    def test_detect_rust_version_uses_only_released_policy_entries(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import detect_rust_version
+
+        policy = """
+| Firefox 163 | Rust 1.99.1 | 1.95.0 | 2026 October 15 | 2026 November 26 | 2027 January 12
+| Firefox 164 | Rust 1.101.0 | ? | 2026 December 24 | 2026 December 31 | 2027 January 26
+| Firefox 167 | Rust 1.102.0 | ? | 2027 February 4 | 2027 February 11 | 2027 March 9
+"""
+        self.assertEqual(
+            detect_rust_version.detect_rust_version(policy, date.fromisoformat("2026-12-27")),
+            "1.101.0",
+        )
+        self.assertIsNone(detect_rust_version.parse_policy_release_date("2026 February 30"))
+
     def test_rust_win7_patcher_and_idempotency(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             rust = Path(tmp) / "rust"

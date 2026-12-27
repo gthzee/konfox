@@ -113,14 +113,7 @@ stage_fetch() {
 
     if [[ -z "$RUST_VERSION" ]]; then
         if [[ -f "$FIREFOX_DIR/docs/writing-rust-code/update-policy.md" ]]; then
-            RUST_VERSION=$(python3 - "$FIREFOX_DIR/docs/writing-rust-code/update-policy.md" <<'PY'
-import re, sys
-from pathlib import Path
-text = Path(sys.argv[1]).read_text(encoding="utf-8")
-versions = re.findall(r"\|\s*Firefox\s+\d+\s*\|\s*Rust\s+([0-9]+\.[0-9]+\.[0-9]+)", text)
-print(versions[-1] if versions else "1.100.0")
-PY
-            )
+            RUST_VERSION=$(python3 "${ROOT_DIR}/scripts/detect_rust_version.py" "$FIREFOX_DIR/docs/writing-rust-code/update-policy.md")
         else
             RUST_VERSION="1.100.0"
         fi
