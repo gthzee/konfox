@@ -47,11 +47,7 @@ jobs:
           if [ -n "${{ inputs.rust_version }}" ]; then
             RV="${{ inputs.rust_version }}"
           else
-            RV=$(curl -fsSL "https://raw.githubusercontent.com/mozilla-firefox/firefox/${{ inputs.firefox_ref }}/docs/writing-rust-code/update-policy.md" | python3 -c '
-          import re, sys
-          versions = re.findall(r"\|\s*Firefox\s+\d+\s*\|\s*Rust\s+([0-9]+\.[0-9]+\.[0-9]+)", sys.stdin.read())
-          print(versions[-1] if versions else "1.100.0")
-          ')
+            RV=$(curl -fsSL "https://raw.githubusercontent.com/mozilla-firefox/firefox/${{ inputs.firefox_ref }}/docs/writing-rust-code/update-policy.md" | python3 scripts/detect_rust_version.py)
           fi
           echo "Detected Rust version: $RV"
           echo "rust_version=$RV" >> "$GITHUB_OUTPUT"
