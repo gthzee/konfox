@@ -333,6 +333,7 @@ jobs:
           body: |
             **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
 
+            - Nova UI
             - PE Subsystem version: **6.01 (Windows 7 SP1)**
             - Windows content sandbox: **Enabled**
             - Bundled MSVC CRT + UCRT DLLs: **Included**
