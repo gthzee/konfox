@@ -7667,6 +7667,14 @@ def patch_konfox_app_identity(firefox_dir: Path, dry_run: bool) -> list[str]:
     MozillaWindowClass / MozillaDialogClass stay as they are: they are
     window classes, not registry or product identity.
 
+    The default install directory carries no "Firefox" string but is still
+    internal identity: installer.nsi and stub.nsh shape it from
+    ${BrandFullName} ("Könfox Nightly"), which would put a non-ASCII
+    character directly into C:\Program Files\. Sub-step 36e retargets those
+    five path strings to ${BrandFullNameInternal} ("Konfox Nightly").
+    Display surfaces (Name, shortcuts, Start Menu folder) keep
+    ${BrandFullName}.
+
     Legacy cleanup: konfox-legacy-identity.nsh removes the Firefox-named
     registration written by pre-rename Könfox builds. Names are either
     suffixed with this install's $AppUserModelID, so they cannot match a real
@@ -7823,6 +7831,43 @@ def patch_konfox_app_identity(firefox_dir: Path, dry_run: bool) -> list[str]:
                 staging.write_text(patched, encoding="utf-8")
             if "python/mozbuild/mozbuild/nsis.py" not in touched:
                 touched.append("python/mozbuild/mozbuild/nsis.py")
+
+    # --- 36e. default install directory: ASCII internal identity ----------
+    # Upstream shapes the default install folder from ${BrandFullName}
+    # ("Könfox Nightly"), which would put a non-ASCII character directly
+    # into C:\Program Files\. The install path is internal identity -- like
+    # the registry paths and ProgIDs above -- so it must come from
+    # ${BrandFullNameInternal} ("Konfox Nightly") in branding.nsi.
+    # installer.nsi's InstallDir lines and stub.nsh's DefaultInstDir*
+    # defines plus its unwritable-dir fallback are the only default-path
+    # strings; display contexts (Name, shortcuts, Start Menu folder) keep
+    # ${BrandFullName}.
+    install_dir_repl = [
+        (r'InstallDir "$PROGRAMFILES64\${BrandFullName}\"',
+         r'InstallDir "$PROGRAMFILES64\${BrandFullNameInternal}\"'),
+        (r'InstallDir "$PROGRAMFILES32\${BrandFullName}\"',
+         r'InstallDir "$PROGRAMFILES32\${BrandFullNameInternal}\"'),
+        (r'!define DefaultInstDir32bit "$PROGRAMFILES32\${BrandFullName}"',
+         r'!define DefaultInstDir32bit "$PROGRAMFILES32\${BrandFullNameInternal}"'),
+        (r'!define DefaultInstDir64bit "$PROGRAMFILES64\${BrandFullName}"',
+         r'!define DefaultInstDir64bit "$PROGRAMFILES64\${BrandFullNameInternal}"'),
+        (r'StrCpy $INSTDIR "$0\${BrandFullName}\"',
+         r'StrCpy $INSTDIR "$0\${BrandFullNameInternal}\"'),
+    ]
+    for rel in ("browser/installer/windows/nsis/installer.nsi",
+                "browser/installer/windows/nsis/stub.nsh"):
+        p = firefox_dir / rel
+        if not p.is_file():
+            continue
+        orig = p.read_text(encoding="utf-8")
+        patched = orig
+        for old, new_s in install_dir_repl:
+            patched = patched.replace(old, new_s)
+        if patched != orig:
+            if not dry_run:
+                p.write_text(patched, encoding="utf-8")
+            if rel not in touched:
+                touched.append(rel)
 
     return touched
 

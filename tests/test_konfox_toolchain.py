@@ -2586,6 +2586,9 @@ class KonfoxToolchainTests(unittest.TestCase):
                 '!define BrandProductName      "Firefox"\n'
             ),
             "browser/installer/windows/nsis/installer.nsi": (
+                'Name "${BrandFullName}"\n'
+                '  InstallDir "$PROGRAMFILES64\\${BrandFullName}\\"\n'
+                '  InstallDir "$PROGRAMFILES32\\${BrandFullName}\\"\n'
                 '  ${AddDisabledDDEHandlerValues} "FirefoxHTML-$AppUserModelID" "$2" '
                 '"$8,${IDI_DOCUMENT_ZERO_BASED}" \\\n'
                 '                                 "${AppRegName} HTML Document" ""\n'
@@ -2614,8 +2617,11 @@ class KonfoxToolchainTests(unittest.TestCase):
                 '    Delete /REBOOTOK "$0\\Mozilla\\Firefox\\postSigningData"\n'
             ),
             "browser/installer/windows/nsis/stub.nsh": (
+                '!define DefaultInstDir32bit "$PROGRAMFILES32\\${BrandFullName}"\n'
+                '!define DefaultInstDir64bit "$PROGRAMFILES64\\${BrandFullName}"\n'
                 '  ${If} ${FileExists} "$0\\Mozilla\\Firefox"\n'
                 '    ReadINIStr $1 "$APPDATA\\Mozilla\\Firefox\\profiles.ini" "Profile$0" "Path"\n'
+                '    StrCpy $INSTDIR "$0\\${BrandFullName}\\"\n'
             ),
             "toolkit/mozapps/installer/windows/nsis/common.nsh": (
                 '  ${If} ${FileExists} "$APPDATA\\Mozilla\\Firefox\\installs.ini"\n'
@@ -2701,6 +2707,20 @@ class KonfoxToolchainTests(unittest.TestCase):
             d = (F / "browser/installer/windows/nsis/defines.nsi.in").read_text(encoding="utf-8")
             for name in ("AppName", "AppRegName", "DDEApplication", "BrandProductName"):
                 self.assertRegex(d, rf'!define\s+{name}\s+"Konfox"')
+
+            # Default install paths are internal identity: the ASCII
+            # ${BrandFullNameInternal}; display strings keep ${BrandFullName}.
+            inst = (F / "browser/installer/windows/nsis/installer.nsi").read_text(encoding="utf-8")
+            self.assertIn(r'InstallDir "$PROGRAMFILES64\${BrandFullNameInternal}\"', inst)
+            self.assertIn(r'InstallDir "$PROGRAMFILES32\${BrandFullNameInternal}\"', inst)
+            self.assertNotIn(r'InstallDir "$PROGRAMFILES64\${BrandFullName}\"', inst)
+            self.assertNotIn(r'InstallDir "$PROGRAMFILES32\${BrandFullName}\"', inst)
+            self.assertIn('Name "${BrandFullName}"', inst,
+                          "display strings must keep ${BrandFullName}")
+            stub = (F / "browser/installer/windows/nsis/stub.nsh").read_text(encoding="utf-8")
+            self.assertIn(r'!define DefaultInstDir32bit "$PROGRAMFILES32\${BrandFullNameInternal}"', stub)
+            self.assertIn(r'!define DefaultInstDir64bit "$PROGRAMFILES64\${BrandFullNameInternal}"', stub)
+            self.assertIn(r'StrCpy $INSTDIR "$0\${BrandFullNameInternal}\"', stub)
 
             # Runtime must match NSIS.
             self.assertIn('#define APP_REG_NAME_BASE L"Konfox-"',

@@ -7,6 +7,8 @@ Both are only correct if the NSIS installer/uninstaller and the runtime agree,
 because the runtime delegates default-browser registration to helper.exe and
 then *checks* the ProgIDs and keys that NSIS wrote. This checker enforces that
 coupling and asserts no functional Firefox or Mozilla identity token survives.
+It also asserts the default install directory uses the ASCII
+${BrandFullNameInternal} instead of the non-ASCII display name (step 36e).
 
 Coupling checked:
   defines.nsi.in AppRegName        <-> WindowsDefaultBrowser.cpp APP_REG_NAME_BASE
@@ -147,6 +149,35 @@ def main() -> int:
                 + "\n      ".join(hits[:6]))
         else:
             ok(f"{rel}: no Firefox identity references")
+
+    # --- 2b. default install directory: ASCII internal identity ------------
+    # installer.nsi and stub.nsh shape the default install folder from
+    # ${BrandFullName} ("Könfox Nightly"), which would put a non-ASCII
+    # character directly in C:\Program Files\. Step 36e retargets every
+    # default-path string to ${BrandFullNameInternal}; finding the
+    # un-retargeted form here means the tree predates 36e or missed a line.
+    install_dir_rules = [
+        ("browser/installer/windows/nsis/installer.nsi", (
+            r'InstallDir "$PROGRAMFILES64\${BrandFullName}\"',
+            r'InstallDir "$PROGRAMFILES32\${BrandFullName}\"',
+        )),
+        ("browser/installer/windows/nsis/stub.nsh", (
+            r'!define DefaultInstDir32bit "$PROGRAMFILES32\${BrandFullName}"',
+            r'!define DefaultInstDir64bit "$PROGRAMFILES64\${BrandFullName}"',
+            r'StrCpy $INSTDIR "$0\${BrandFullName}\"',
+        )),
+    ]
+    for rel, needles in install_dir_rules:
+        p = F / rel
+        if not p.is_file():
+            continue
+        body = p.read_text(encoding="utf-8")
+        hits = [n for n in needles if n in body]
+        if hits:
+            bad(f"{rel}: default install path uses the non-ASCII display name:\n      "
+                + "\n      ".join(hits))
+        else:
+            ok(f"{rel}: default install path uses ${'{BrandFullNameInternal}'}")
 
     # --- 3. runtime: APP_REG_NAME_BASE must match AppRegName ---------------
     p = F / "browser/components/shell/WindowsDefaultBrowser.cpp"
