@@ -2892,6 +2892,181 @@ class KonfoxToolchainTests(unittest.TestCase):
             for name in ("Mozilla Firefox", "Nightly", "Firefox Developer Edition"):
                 self.assertIn(rf'"Software\Mozilla\{name}" "CurrentVersion"', inc)
 
+    def test_run39_search_engines_brandings_and_contrast_icon(self) -> None:
+        """Step 39 + branding additions: no Wikipedia/Perplexity in 'Additional
+        search engines', Firefox Home/Labs renamed, contrast icon picker."""
+        import subprocess
+
+        # --- 1. brandings.ftl: the two brand terms renamed -----------------
+        ftl = (
+            " #-comment\n"
+            "-monitor-brand-name = Firefox Monitor\n"
+            "\n"
+            "# ”Home\" can be localized, “Firefox” must be treated as a brand\n"
+            "# and kept in English.\n"
+            "-firefox-home-brand-name = Firefox Home\n"
+            "\n"
+            "# Firefox Labs is the name for a page in Settings.\n"
+            "-firefoxlabs-brand-name = Firefox Labs\n"
+        )
+        # --- 2. browser-icon picker: jar.mn + CustomIconManager ------------
+        jar_mn = (
+            "browser.jar:\n"
+            "% content branding %content/branding/ contentaccessible=yes\n"
+            "  content/branding/about-logo.png\n"
+            "  content/branding/about-wordmark.svg\n"
+            "  content/branding/document.ico                  (../document.ico)\n"
+            "  content/branding/icon64.png                    (../default64.png)\n"
+        )
+        cim = (
+            "export const ICON_CATALOG = Object.freeze({\n"
+            "  default: Object.freeze({\n"
+            "    iconResourceId: 0,\n"
+            '    preview: "chrome://branding/content/icon64.png",\n'
+            '    l10nId: "appearance-browser-icon-default",\n'
+            "  }),\n"
+            "  kit: Object.freeze({ iconResourceId: 1107, gated: true }),\n"
+            "});\n"
+        )
+        # --- 3. search engine filter: upstream anchor excerpt --------------
+        selector = (
+            "import { RemoteSettings } from 'resource://services-settings/remote-settings.sys.mjs';\n"
+            "\n"
+            "class SearchEngineSelector {\n"
+            "  #getConfigurationPromise = null;\n"
+            "  #configuration = null;\n"
+            "\n"
+            "  async #getConfiguration(firstTime = true) {\n"
+            "    return [];\n"
+            "  }\n"
+            "\n"
+            "  async getEngineConfiguration(skipSetSearchConfigForSchemaTests = false) {\n"
+            "    if (this.#getConfigurationPromise) {\n"
+            "      return this.#getConfigurationPromise;\n"
+            "    }\n"
+            "\n"
+            "    this.#getConfigurationPromise = this.#getConfiguration();\n"
+            "    this.#configuration = await this.#getConfigurationPromise;\n"
+            "    this.#getConfigurationPromise = null;\n"
+            "\n"
+            "    if (!this.#configuration?.length) {\n"
+            '      throw new Error("Failed to get engine data from Remote Settings");\n'
+            "    }\n"
+            "  }\n"
+            "}\n"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            for rel, body in {
+                "toolkit/locales/en-US/toolkit/branding/brandings.ftl": ftl,
+                "browser/branding/konfox/content/jar.mn": jar_mn,
+                "browser/components/shell/CustomIconManager.sys.mjs": cim,
+                "toolkit/components/search/SearchEngineSelector.sys.mjs": selector,
+            }.items():
+                p = ff / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(body, encoding="utf-8")
+
+            # Branding-side renames.
+            t = apply_branding.patch_brandings_ftl(ff)
+            self.assertEqual(t, ["toolkit/locales/en-US/toolkit/branding/brandings.ftl"])
+            out = (ff / "toolkit/locales/en-US/toolkit/branding/brandings.ftl").read_text(encoding="utf-8")
+            self.assertIn("-firefox-home-brand-name = Könfox Nightly", out)
+            self.assertIn("-firefoxlabs-brand-name = Könfox Labs", out)
+            self.assertIn("-monitor-brand-name = Firefox Monitor", out,
+                          "unrelated brand terms must stay untouched")
+            self.assertNotIn("= Firefox Home", out)
+            self.assertNotIn("= Firefox Labs", out)
+            self.assertEqual(apply_branding.patch_brandings_ftl(ff), [],
+                             "brandings.ftl rename must be idempotent")
+
+            # Contrast (black & white) icon picker.
+            t2 = apply_branding.patch_browser_icon_contrast(ff)
+            self.assertEqual(sorted(t2), sorted([
+                "browser/branding/konfox/content/jar.mn",
+                "browser/components/shell/CustomIconManager.sys.mjs",
+            ]))
+            jar_out = (ff / "browser/branding/konfox/content/jar.mn").read_text(encoding="utf-8")
+            self.assertIn("  content/branding/icon64-contrast.png", jar_out)
+            cim_out = (ff / "browser/components/shell/CustomIconManager.sys.mjs").read_text(encoding="utf-8")
+            self.assertIn('preview: "chrome://branding/content/icon64-contrast.png",', cim_out)
+            self.assertNotIn('preview: "chrome://branding/content/icon64.png",', cim_out)
+            self.assertIn("iconResourceId: 0,", cim_out,
+                          "the executable's own icon stays the applied icon")
+            self.assertEqual(apply_branding.patch_browser_icon_contrast(ff), [],
+                             "contrast-icon patch must be idempotent")
+
+            # Step 39: Wikipedia & Perplexity filtered from the engine list.
+            t3 = apply_win7_patches.patch_konfox_search_engines(ff, dry_run=False)
+            self.assertEqual(t3, ["toolkit/components/search/SearchEngineSelector.sys.mjs"])
+            sel_out = (ff / "toolkit/components/search/SearchEngineSelector.sys.mjs").read_text(encoding="utf-8")
+            self.assertIn('config.identifier !== "perplexity"', sel_out)
+            self.assertIn('!String(config.identifier ?? "").startsWith("wikipedia")', sel_out)
+            self.assertIn("this.#getConfigurationPromise = null;", sel_out,
+                          "surrounding code must stay intact")
+            self.assertEqual(apply_win7_patches.patch_konfox_search_engines(ff, dry_run=False), [],
+                             "step 39 must be idempotent")
+
+            # The patched selector must still be valid ES module syntax.
+            r = subprocess.run(
+                ["node", "--input-type=module", "--check"],
+                input=sel_out, capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+            # The filter drops exactly the targeted records and keeps the rest.
+            harness = (
+                sel_out.split("// [Könfox] Wikipedia & Perplexity removed")[1]
+                .split("this.#getConfigurationPromise = null;")[0]
+            )
+            node_js = (
+                "const filter = (configs) => configs.filter(\n"
+                + harness.split("this.#configuration.filter(")[1]
+                + "\n"
+                "const data = [\n"
+                '  { recordType: "availableLocales" },\n'
+                '  { recordType: "engine", identifier: "wikipedia" },\n'
+                '  { recordType: "engine", identifier: "wikipedia-ru" },\n'
+                '  { recordType: "engine", identifier: "perplexity" },\n'
+                '  { recordType: "engine", identifier: "google" },\n'
+                '  { recordType: "engine", identifier: "ddg" },\n'
+                "];\n"
+                "const kept = filter(data).map(c => c.identifier ?? c.recordType);\n"
+                'console.log(JSON.stringify(kept));\n'
+            )
+            r2 = subprocess.run(["node", "--input-type=module", "--eval", node_js],
+                                capture_output=True, text=True)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(json.loads(r2.stdout.strip()),
+                             ["availableLocales", "google", "ddg"])
+
+        # --- 4. step 39 is wired into main() -------------------------------
+        aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
+        self.assertIn("patch_konfox_search_engines(args.firefox_dir, args.dry_run)", aw)
+
+        # --- 5. the overlay ships the contrast assets ----------------------
+        from PIL import Image
+
+        def assert_monochrome_white_glyph(path: Path, size: tuple[int, int]) -> None:
+            im = Image.open(path).convert("RGBA")
+            self.assertEqual(im.size, size)
+            px = list(im.getdata())
+            opaque = [p for p in px if p[3] > 128]
+            self.assertTrue(opaque, f"{path.name} has no opaque pixels")
+            max_chroma = max(max(p[0], p[1], p[2]) - min(p[0], p[1], p[2]) for p in opaque)
+            self.assertLessEqual(max_chroma, 8, f"{path.name} is not black & white")
+            bright = sum(1 for p in opaque if min(p[:3]) >= 200)
+            self.assertGreater(bright, len(opaque) * 0.25,
+                               f"{path.name} has no white glyph body")
+
+        assert_monochrome_white_glyph(
+            ROOT / "branding/konfox/content/about-logo.png", (192, 192))
+        assert_monochrome_white_glyph(
+            ROOT / "branding/konfox/content/about-logo@2x.png", (384, 384))
+        assert_monochrome_white_glyph(
+            ROOT / "branding/konfox/content/icon64-contrast.png", (64, 64))
+
     def test_no_patch_introduces_a_macro_the_tu_may_not_receive(self) -> None:
         r"""Regression: the reported build failure must be impossible to reintroduce.
 

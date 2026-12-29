@@ -459,6 +459,94 @@ def replace_mascot_kit_everywhere(firefox_dir: Path, overlay_dir: Path) -> list[
     return replaced
 
 
+_BRANDINGS_FTL = "toolkit/locales/en-US/toolkit/branding/brandings.ftl"
+
+
+def patch_brandings_ftl(firefox_dir: Path) -> list[str]:
+    """
+    Rename the inherited "Firefox Home" / "Firefox Labs" brand terms to
+    Könfox in toolkit/locales/en-US/toolkit/branding/brandings.ftl.
+
+    Upstream keeps these names as brand-term macros (-firefox-home-brand-name
+    / -firefoxlabs-brand-name); every surface that shows them — Settings >
+    Home "new windows"/"new tabs" options, the related-settings
+    "Customize ..." link on Appearance, New Tab section headers, the Labs
+    settings pane and quick actions — renders the macro, so renaming the two
+    values here covers all of them at once without touching any consumer.
+
+    Idempotent: no-op when the terms are already Könfox.
+    """
+    touched: list[str] = []
+    p = firefox_dir / _BRANDINGS_FTL
+    if not p.is_file():
+        return touched
+    text = p.read_text(encoding="utf-8")
+    replacements = [
+        ("-firefox-home-brand-name = Firefox Home",
+         "-firefox-home-brand-name = Könfox Nightly"),
+        ("-firefoxlabs-brand-name = Firefox Labs",
+         "-firefoxlabs-brand-name = Könfox Labs"),
+    ]
+    patched = text
+    for old, new in replacements:
+        if old in patched:
+            patched = patched.replace(old, new, 1)
+    if patched != text:
+        p.write_text(patched, encoding="utf-8")
+        touched.append(_BRANDINGS_FTL)
+        print("[konfox-branding] Renamed Firefox Home / Firefox Labs brand terms to Könfox.")
+    return touched
+
+
+def patch_browser_icon_contrast(firefox_dir: Path) -> list[str]:
+    """
+    Point the Appearance > Browser icon picker at the Könfox contrast
+    (black & white) logo instead of the colorful default icon, and register
+    the new asset in the branding jar manifest.
+
+    * browser/branding/konfox/content/jar.mn — package
+      content/branding/icon64-contrast.png (shipped with the overlay).
+    * browser/components/shell/CustomIconManager.sys.mjs — the picker's
+      "default" entry preview becomes icon64-contrast.png; iconResourceId
+      stays 0 (the executable's own icon), so Windows continues to use the
+      Könfox firefox.ico everywhere.
+
+    Idempotent: no-op when the preview already points at the contrast icon.
+    """
+    touched: list[str] = []
+    overlay_marker = "// [Könfox] Contrast (black & white) Könfox icon."
+
+    jar = firefox_dir / "browser/branding/konfox/content/jar.mn"
+    if jar.is_file() and "icon64-contrast.png" not in jar.read_text(encoding="utf-8"):
+        text = jar.read_text(encoding="utf-8")
+        anchor = "  content/branding/about-wordmark.svg\n"
+        new_line = "  content/branding/icon64-contrast.png\n"
+        if anchor in text:
+            text = text.replace(anchor, anchor + new_line, 1)
+        else:
+            text += new_line
+        jar.write_text(text, encoding="utf-8")
+        touched.append("browser/branding/konfox/content/jar.mn")
+
+    cim = firefox_dir / "browser/components/shell/CustomIconManager.sys.mjs"
+    if cim.is_file():
+        text = cim.read_text(encoding="utf-8")
+        old = '    preview: "chrome://branding/content/icon64.png",'
+        if old in text and overlay_marker not in text:
+            text = text.replace(
+                old,
+                f"    {overlay_marker}\n"
+                '    preview: "chrome://branding/content/icon64-contrast.png",',
+                1,
+            )
+            cim.write_text(text, encoding="utf-8")
+            touched.append("browser/components/shell/CustomIconManager.sys.mjs")
+
+    if touched:
+        print("[konfox-branding] Browser icon picker now uses the contrast Könfox icon.")
+    return touched
+
+
 def apply_branding(firefox_dir: Path, overlay_dir: Path, rasterize: bool = True) -> Path:
     nightly_dir = firefox_dir / "browser" / "branding" / "nightly"
     target_dir = firefox_dir / "browser" / "branding" / "konfox"
@@ -491,6 +579,8 @@ def apply_branding(firefox_dir: Path, overlay_dir: Path, rasterize: bool = True)
 
     apply_installer_packaging_icons(firefox_dir, overlay_dir)
     replace_mascot_kit_everywhere(firefox_dir, overlay_dir)
+    patch_brandings_ftl(firefox_dir)
+    patch_browser_icon_contrast(firefox_dir)
 
     print(f"[konfox-branding] Created {target_dir} with {len(copied)} overlay file(s):")
     for rel in copied:

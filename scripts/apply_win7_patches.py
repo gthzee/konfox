@@ -7872,6 +7872,59 @@ def patch_konfox_app_identity(firefox_dir: Path, dry_run: bool) -> list[str]:
     return touched
 
 
+def patch_konfox_search_engines(firefox_dir: Path, dry_run: bool) -> list[str]:
+    r"""
+    Step 39 — remove Wikipedia and Perplexity from the "Additional search
+    engines" list in about:preferences#search.
+
+    The engine list comes from the search-config Remote Settings collection
+    (search-config-v2 / search-config-v3). The built-in dump under
+    services/settings/dumps/main/ is only a first-run fallback: it is
+    replaced by the network copy as soon as Remote Settings syncs. Patching
+    the dump therefore does not hold, so this step patches the loader
+    instead: getEngineConfiguration() in SearchEngineSelector.sys.mjs drops
+    every engine record whose identifier is "perplexity" or starts with
+    "wikipedia" (all ~90 locale variants). Non-engine records
+    (availableLocales, defaultEngines, engineOrders) carry no identifier and
+    pass through untouched; configured engines and region/locale defaults
+    are unaffected unless the user had explicitly picked a removed engine.
+
+    Idempotent via the [Könfox] marker.
+    """
+    touched: list[str] = []
+    sel = firefox_dir / "toolkit/components/search/SearchEngineSelector.sys.mjs"
+    if not sel.is_file():
+        return touched
+    orig = sel.read_text(encoding="utf-8")
+    if "[Könfox] Wikipedia & Perplexity removed" in orig:
+        return touched
+    old = (
+        "    this.#getConfigurationPromise = this.#getConfiguration();\n"
+        "    this.#configuration = await this.#getConfigurationPromise;\n"
+    )
+    new = (
+        "    this.#getConfigurationPromise = this.#getConfiguration();\n"
+        "    this.#configuration = await this.#getConfigurationPromise;\n"
+        "\n"
+        "    // [Könfox] Wikipedia & Perplexity removed from 'Additional search engines'.\n"
+        "    this.#configuration = this.#configuration.filter(\n"
+        "      config =>\n"
+        '        config.identifier !== "perplexity" &&\n'
+        '        !String(config.identifier ?? "").startsWith("wikipedia")\n'
+        "    );\n"
+    )
+    if old not in orig:
+        print(
+            "[konfox-patches] WARNING: SearchEngineSelector anchor drifted; "
+            "search-engine removal not applied."
+        )
+        return touched
+    if not dry_run:
+        sel.write_text(orig.replace(old, new, 1), encoding="utf-8")
+    touched.append("toolkit/components/search/SearchEngineSelector.sys.mjs")
+    return touched
+
+
 def patch_konfox_registry_root(firefox_dir: Path, dry_run: bool) -> list[str]:
     r"""
     Step 37 - move every Könfox registry location to Software\Konfox\Konfox.
@@ -8170,6 +8223,7 @@ def main() -> int:
         ("NSIS uninstaller keep/delete profile options (+ remove-everything mode)", lambda: patch_nsis_uninstall_data_options(args.firefox_dir, args.dry_run)),
         ("Könfox application identity (no Firefox left in NSIS / shell registration)", lambda: patch_konfox_app_identity(args.firefox_dir, args.dry_run)),
         ("Könfox registry root -> Software\\Konfox\\Konfox (vendor\\app, no Mozilla/Firefox key)", lambda: patch_konfox_registry_root(args.firefox_dir, args.dry_run)),
+        ("Search engines: remove Wikipedia & Perplexity from 'Additional search engines'", lambda: patch_konfox_search_engines(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()
