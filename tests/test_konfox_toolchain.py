@@ -1520,8 +1520,11 @@ class KonfoxToolchainTests(unittest.TestCase):
         self.assertIn('!define URLInfoAbout          "https://github.com/gthzee/konfox/releases"', nsi)
         self.assertIn('!define HelpLink              "https://github.com/gthzee/konfox/releases"', nsi)
         self.assertIn('!define URLManualDownload "https://github.com/gthzee/konfox/releases"', nsi)
+        self.assertIn('!define CertNameDownload   "Könfox Project"', nsi)
+        self.assertIn('!define CertIssuerDownload "Könfox Project"', nsi)
 
         bjs = (brand_dir / "pref" / "firefox-branding.js").read_text(encoding="utf-8")
+        self.assertNotIn("Ko" + "enfox", bjs)
         self.assertIn('pref("app.update.url.manual", "https://github.com/gthzee/konfox/releases");', bjs)
         self.assertIn('pref("app.releaseNotesURL.aboutDialog", "https://github.com/gthzee/konfox/releases");', bjs)
         self.assertIn('pref("network.http.http3.enable", true);', bjs)

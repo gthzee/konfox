@@ -17,8 +17,8 @@
 !define URLSystemRequirements "https://github.com/gthzee/konfox/releases"
 !define Channel "nightly"
 
-!define CertNameDownload   "Konfox Project"
-!define CertIssuerDownload "Konfox Project"
+!define CertNameDownload   "Könfox Project"
+!define CertIssuerDownload "Könfox Project"
 
 !define PROFILE_CLEANUP_LABEL_TOP "35u"
 !define PROFILE_CLEANUP_LABEL_LEFT "0"

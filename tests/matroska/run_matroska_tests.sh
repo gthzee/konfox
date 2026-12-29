@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Könfox — Matroska (.mkv/.mka) AC-3/E-AC-3 validation runner.
 #
-#   ./run_matroska_tests.sh <konfox-tree> <upstream-src> <media-dir> [workdir]
+#   ./run_matroska_tests.sh <Konfox-tree> <upstream-src> <media-dir> [workdir]
 #
-#   <konfox-tree>   the könfox repo (contains scripts/)
+#   <Konfox-tree>   the Könfox repo (contains scripts/)
 #   <upstream-src>  dir with pristine nestegg.c/.h, MatroskaDemuxer.cpp,
 #                   MatroskaDecoder.cpp, WebMDemuxer.cpp, WebMDecoder.cpp
 #                   (fetch from mozilla-firefox/firefox, see README)
@@ -20,7 +20,7 @@
 #   5. patching is idempotent and the full pre-flight gate passes
 set -euo pipefail
 
-KONFOX="${1:?konfox tree}"
+KONFOX="${1:?Konfox tree}"
 UP="${2:?upstream src dir}"
 MEDIA="${3:?media dir with the two .mkv clips}"
 WORK="${4:-/tmp/konfox-mkv-verify}"

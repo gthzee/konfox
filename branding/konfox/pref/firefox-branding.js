@@ -51,7 +51,7 @@ pref("network.proxy.detect_system_proxy_changes", false);
 // Never let an unreliable OS/proxy signal take the browser offline. These three
 // make the "pages just do not load after a fresh install" class impossible:
 //   - type 0 = go direct, so the WinINet system-proxy reader is never consulted
-//     (Koenfox patches that reader for Win7; a home connection does not need it);
+//     (Könfox patches that reader for Win7; a home connection does not need it);
 //   - manage-offline-status false forces connectivity to "up" at startup, so the
 //     OS link heuristic can never mark the browser offline;
 //   - no WPAD, so there is no auto-detect probe that can hang on a network with
