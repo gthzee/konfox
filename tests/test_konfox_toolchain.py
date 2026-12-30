@@ -3168,13 +3168,207 @@ class KonfoxToolchainTests(unittest.TestCase):
             p.write_text("// no nova pref in this tree\n", encoding="utf-8")
             self.assertEqual(apply_win7_patches.patch_konfox_proton_ui(ff, dry_run=False), [])
 
-        # Step 40 is wired into main().
+        # Normalization is regex-based: any upstream variant is forced to
+        # false + locked (future-proof rejection of Nova).
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            p = ff / "browser/app/profile/firefox.js"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(
+                "// Global Nova redesign enabled pref\n"
+                'pref("browser.nova.enabled", true);\n'
+                'pref("browser.aboutaddons.novaThemesPickerEnabled", true, sticky);\n',
+                encoding="utf-8",
+            )
+            apply_win7_patches.patch_konfox_proton_ui(ff, dry_run=False)
+            out = p.read_text(encoding="utf-8")
+            self.assertIn('pref("browser.nova.enabled", false, locked);', out)
+            self.assertNotIn('pref("browser.nova.enabled", true);', out)
+            self.assertIn(
+                'pref("browser.aboutaddons.novaThemesPickerEnabled", false);', out)
+
+        # Step 40 is wired into main(), whose Nova gate self-heals (enforce,
+        # never fail), and build.sh enforces the patched tree.
         aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
         self.assertIn("patch_konfox_proton_ui(args.firefox_dir, args.dry_run)", aw)
+        self.assertIn("from check_proton_ui import enforce_tree", aw)
+        self.assertIn("Proton-only UI verified (Nova fully rejected).", aw)
+        self.assertNotIn("it must never fail \n", aw)  # wording sanity
+        gate = aw.split("Proton UI enforcement")[1]
+        self.assertNotIn("return 1", gate.split("return 0")[0],
+                         "the Nova gate must never fail the build")
+        bs = (ROOT / "build.sh").read_text(encoding="utf-8")
+        self.assertIn('check_proton_ui.py" "$FIREFOX_DIR"', bs)
+        self.assertIn("never fails on Nova", bs)
+        # Branding prefs carry the fallback default.
+        bjs = (ROOT / "branding/konfox/pref/firefox-branding.js").read_text(encoding="utf-8")
+        self.assertIn('pref("browser.nova.enabled", false);', bjs)
+        self.assertIn(
+            'pref("browser.aboutaddons.novaThemesPickerEnabled", false);', bjs)
         # The release body no longer advertises Nova UI.
         wf = (ROOT / ".github/workflows/build-konfox.yml").read_text(encoding="utf-8")
         self.assertIn("- Proton UI", wf)
         self.assertNotIn("- Nova UI", wf)
+
+    def test_proton_ui_audit_rejects_nova(self) -> None:
+        """The Nova audit refuses any tree that could ship Nova UI, including
+        future upstream Nova prefs defaulting to true."""
+        import check_proton_ui
+
+        good = (
+            "// Global Nova redesign enabled pref\n"
+            'pref("browser.nova.enabled", false, locked);\n'
+            "// [Könfox] Nova Themes picker disabled (Proton UI forced).\n"
+            'pref("browser.aboutaddons.novaThemesPickerEnabled", false);\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            def tree(fxjs_body: str) -> Path:
+                ff = Path(tmp) / "t"
+                if ff.exists():
+                    import shutil
+                    shutil.rmtree(ff)
+                p = ff / "browser/app/profile/firefox.js"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(fxjs_body, encoding="utf-8")
+                return ff
+
+            # R1/R2/R3 all satisfied -> clean.
+            self.assertEqual(check_proton_ui.audit_tree(tree(good)), [])
+
+            # R2: Nova re-enabled anywhere -> rejected.
+            problems = check_proton_ui.audit_tree(tree(
+                good + '\npref("browser.nova.enabled", true, locked);\n'))
+            self.assertTrue(any("browser.nova.enabled" in p for p in problems))
+
+            # R3: a *future* Nova pref defaulting to true -> rejected.
+            problems = check_proton_ui.audit_tree(tree(
+                good + '\npref("browser.nova.titlebarGradient", true);\n'))
+            self.assertTrue(
+                any("defaults to true" in p and "titlebarGradient" in p
+                    for p in problems))
+
+            # R4: pref definition (or classic UI) removed upstream -> loud.
+            problems = check_proton_ui.audit_tree(tree(
+                'pref("browser.unrelated", true);\n'))
+            self.assertTrue(any("no browser.nova" in p for p in problems))
+            ff = Path(tmp) / "t2"
+            (ff / "browser").mkdir(parents=True, exist_ok=True)
+            problems = check_proton_ui.audit_tree(ff)
+            self.assertTrue(any("missing" in p for p in problems))
+
+        # The build gate self-heals: enforcement fixes every Nova pref and
+        # never fails the build.
+        aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
+        self.assertIn("enforce_tree(args.firefox_dir)", aw)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # A future upstream tree with a re-enabled Nova pref and a brand
+            # new Nova feature pref defaulting to true: enforcement fixes
+            # both, the audit then passes, and the build continues.
+            ff = Path(tmp) / "future"
+            p = ff / "browser/app/profile/firefox.js"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(
+                "// Global Nova redesign enabled pref\n"
+                'pref("browser.nova.enabled", true, locked);\n'
+                'pref("browser.nova.titlebarGradient", true);\n',
+                encoding="utf-8",
+            )
+            fixed, problems = check_proton_ui.enforce_tree(ff)
+            self.assertEqual(problems, [],
+                             "enforcement must make the tree Proton-only")
+            self.assertTrue(any("browser.nova.enabled" in f for f in fixed))
+            self.assertTrue(any("titlebarGradient" in f for f in fixed))
+            out = p.read_text(encoding="utf-8")
+            self.assertIn('pref("browser.nova.enabled", false, locked);', out)
+            self.assertIn('pref("browser.nova.titlebarGradient", false);', out)
+            # Idempotent: a second enforcement run changes nothing.
+            fixed2, problems2 = check_proton_ui.enforce_tree(ff)
+            self.assertEqual((fixed2, problems2), ([], []))
+
+            # Upstream removed the definition entirely (classic UI deletion):
+            # enforcement re-adds it disabled+locked and the build continues.
+            ff2 = Path(tmp) / "removed"
+            p2 = ff2 / "browser/app/profile/firefox.js"
+            p2.parent.mkdir(parents=True, exist_ok=True)
+            p2.write_text('pref("browser.unrelated", true);\n', encoding="utf-8")
+            fixed3, problems3 = check_proton_ui.enforce_tree(ff2)
+            self.assertEqual(problems3, [])
+            self.assertTrue(any("re-added missing" in f for f in fixed3))
+            out3 = p2.read_text(encoding="utf-8")
+            self.assertIn('pref("browser.nova.enabled", false, locked);', out3)
+            self.assertIn("[Könfox] Proton UI forced", out3)
+            fixed4, _ = check_proton_ui.enforce_tree(ff2)
+            self.assertEqual(fixed4, [])
+
+        # Standalone invocation exits 0 (success) even on a messy tree, and
+        # with live pref gates present it reports the enforced happy path.
+        import subprocess
+        messy = Path(tempfile.mkdtemp()) / "messy"
+        (messy / "browser/app/profile").mkdir(parents=True)
+        (messy / "browser/themes/shared").mkdir(parents=True)
+        (messy / "browser/app/profile/firefox.js").write_text(
+            'pref("browser.nova.enabled", true, locked);\n'
+            'pref("browser.nova.somethingElse", true, locked);\n',
+            encoding="utf-8")
+        (messy / "browser/themes/shared/theme.css").write_text(
+            '@media (-moz-pref("browser.nova.enabled")) { #x { y: z; } }\n',
+            encoding="utf-8")
+        r = subprocess.run([sys.executable, str(ROOT / "scripts/check_proton_ui.py"),
+                            str(messy)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PASS", r.stdout)
+        self.assertIn("1 live upstream pref gate(s)", r.stdout)
+
+    def test_proton_pref_gate_tripwire(self) -> None:
+        """The pref-gate tripwire measures whether upstream still *reads*
+        browser.nova.enabled: >0 = enforced pref controls the UI; 0 = Mozilla
+        stripped the classic-UI gates and an older firefox_ref is needed.
+        Informational only - the build never fails on it."""
+        import check_proton_ui
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "tree"
+            (ff / "browser/app/profile").mkdir(parents=True)
+            (ff / "browser/themes/shared").mkdir(parents=True)
+            (ff / "toolkit/themes").mkdir(parents=True)
+            (ff / "browser/app/profile/firefox.js").write_text(
+                "// Global Nova redesign enabled pref\n"
+                'pref("browser.nova.enabled", false, locked);\n'
+                "// a comment mentioning browser.nova.enabled must not count\n",
+                encoding="utf-8")
+            (ff / "browser/themes/shared/theme.css").write_text(
+                "@media (-moz-pref(\"browser.nova.enabled\")) {\n"
+                "  #tabbrowser-tabs { --tab-border-radius: 8px; }\n"
+                "}\n",
+                encoding="utf-8")
+            (ff / "toolkit/themes/panel.css").write_text(
+                "/* -moz-pref(\"browser.nova.enabled\") in a CSS comment */\n",
+                encoding="utf-8")
+
+            gates, samples = check_proton_ui.count_pref_gates(ff)
+            self.assertEqual(gates, 1)
+            self.assertEqual(len(samples), 1)
+            self.assertTrue(samples[0].endswith("theme.css:1"))
+
+            # Definition-only tree (or pref removed upstream): zero gates.
+            (ff / "browser/themes/shared/theme.css").unlink()
+            gates2, _ = check_proton_ui.count_pref_gates(ff)
+            self.assertEqual(gates2, 0)
+
+            # The gate report is wired into the patcher's build gate and the
+            # standalone enforcer, always as information (never failure).
+            aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
+            self.assertIn("count_pref_gates(args.firefox_dir)", aw)
+            cp = (ROOT / "scripts/check_proton_ui.py").read_text(encoding="utf-8")
+            self.assertIn("count_pref_gates", cp)
+            self.assertIn("--firefox-ref", cp)
+            # The policy is documented in the README (quote style agnostic:
+            # the file uses typographic quotes).
+            readme = (ROOT / "README.md").read_text(encoding="utf-8")
+            self.assertIn("Proton-Only UI Policy", readme)
+            self.assertRegex(
+                readme, r"from .?unsupported.? back to .?supported")
 
     def test_no_patch_introduces_a_macro_the_tu_may_not_receive(self) -> None:
         r"""Regression: the reported build failure must be impossible to reintroduce.

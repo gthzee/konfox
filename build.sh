@@ -127,6 +127,9 @@ stage_patch() {
 
     log "Applying Könfox Windows 7 SP1 x64 patches..."
     python3 "${ROOT_DIR}/scripts/apply_win7_patches.py" "$FIREFOX_DIR"
+
+    log "Enforcing Proton-only UI (Nova disabled; build never fails on Nova)..."
+    python3 "${ROOT_DIR}/scripts/check_proton_ui.py" "$FIREFOX_DIR"
 }
 
 stage_bootstrap() {

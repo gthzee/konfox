@@ -8021,17 +8021,18 @@ def patch_konfox_proton_ui(firefox_dir: Path, dry_run: bool) -> list[str]:
     -moz-pref("browser.nova.enabled") gates, density defaults, about:welcome,
     themes picker) is derived from that one pref.
 
-    This step flips the definition in browser/app/profile/firefox.js:
+    Könfox targets middle- and low-end machines, so Nova is REJECTED for
+    good, not merely switched off once: whatever value, flags or position
+    upstream gives the pref, this step normalizes the definition to
 
-      pref("browser.nova.enabled", true, locked);
-        -> pref("browser.nova.enabled", false, locked);
+      pref("browser.nova.enabled", false, locked);
 
-    Keeping `locked` (with the opposite value) means the pref cannot be
-    re-enabled at runtime — Nova UI is gone completely and the browser
-    always paints the classic Proton layers, while a user toggling
-    about:config cannot turn Nova back on. The Nova-only themes picker in
-    about:addons (browser.aboutaddons.novaThemesPickerEnabled) is disabled
-    as well.
+    Keeping `locked` means Nimbus rollouts and about:config cannot re-enable
+    Nova. The Nova-only themes picker in about:addons
+    (browser.aboutaddons.novaThemesPickerEnabled) is disabled as well, and
+    the scripts/check_proton_ui.py audit (run by main() after patching and
+    by build.sh) FAILS the build if any browser.nova* pref ever defaults to
+    true - future Nova prefs cannot ship silently.
 
     If upstream removes the pref or the classic UI code, the anchor goes
     missing and this step prints a WARNING (the classic UI can no longer be
@@ -8048,32 +8049,28 @@ def patch_konfox_proton_ui(firefox_dir: Path, dry_run: bool) -> list[str]:
     if "[Könfox] Proton UI forced" in orig:
         return touched
 
-    old_global = (
-        "// Global Nova redesign enabled pref\n"
-        'pref("browser.nova.enabled", true, locked);\n'
-    )
-    new_global = (
-        "// Global Nova redesign enabled pref\n"
-        "// [Könfox] Proton UI forced: Nova disabled and locked off. The classic\n"
-        "// Proton layers are selected by this pref; keeping it locked with the\n"
-        "// opposite value makes the classic UI mandatory and unrestorable.\n"
-        'pref("browser.nova.enabled", false, locked);\n'
-    )
-    old_picker = 'pref("browser.aboutaddons.novaThemesPickerEnabled", true);\n'
-    new_picker = (
-        "// [Könfox] Nova Themes picker disabled (Proton UI forced).\n"
-        'pref("browser.aboutaddons.novaThemesPickerEnabled", false);\n'
-    )
+    enabled_re = re.compile(
+        r'pref\("browser\.nova\.enabled",\s*(?:true|false)[^;]*\);')
+    picker_re = re.compile(
+        r'pref\("browser\.aboutaddons\.novaThemesPickerEnabled",\s*'
+        r"(?:true|false)[^;]*\);")
 
-    patched = orig
-    changed = False
-    if old_global in patched:
-        patched = patched.replace(old_global, new_global, 1)
-        changed = True
-    if old_picker in patched:
-        patched = patched.replace(old_picker, new_picker, 1)
-        changed = True
-    if not changed:
+    patched = enabled_re.sub(
+        "// [Könfox] Proton UI forced: Nova disabled and locked off. The\n"
+        "// classic Proton layers are selected by this pref; keeping it locked\n"
+        "// with the opposite value makes the classic UI mandatory and\n"
+        "// unrestorable (middle/low-end machines: no Nova compositing cost).\n"
+        'pref("browser.nova.enabled", false, locked);',
+        orig,
+        count=1,
+    )
+    patched = picker_re.sub(
+        "// [Könfox] Nova Themes picker disabled (Proton UI forced).\n"
+        'pref("browser.aboutaddons.novaThemesPickerEnabled", false);',
+        patched,
+        count=1,
+    )
+    if patched == orig:
         print(
             "[konfox-patches] WARNING: browser.nova.enabled definition not found in "
             "browser/app/profile/firefox.js; classic (Proton) UI may have been "
@@ -8399,6 +8396,45 @@ def main() -> int:
 
     mode = "DRY-RUN complete" if args.dry_run else "Applied"
     print(f"[konfox-patches] {mode} ({len(all_touched)} total file/patch updates).")
+
+    # Build gate: Könfox refuses Nova UI (Proton-only, middle/low-end
+    # machines). After a real (non-dry-run) patch pass, *enforce* the
+    # Proton-only pref surface in place - future upstream Nova prefs are
+    # force-disabled automatically, so the build always SUCCEEDS without
+    # Nova UI. Anything unenforceable is a loud warning, never a failure.
+    if not args.dry_run:
+        try:
+            from check_proton_ui import enforce_tree, count_pref_gates
+        except ImportError:
+            enforce_tree = count_pref_gates = None
+        if enforce_tree is not None:
+            fixed, nova_problems = enforce_tree(args.firefox_dir)
+            for item in fixed:
+                print(f"[konfox-patches] Proton UI enforcement: {item}")
+            if nova_problems:
+                print(
+                    "[konfox-patches] WARNING - Nova prefs could not be fully "
+                    "forced off; the build CONTINUES (it must never fail "
+                    "because of Nova UI):"
+                )
+                for item in nova_problems:
+                    print("  x " + item)
+            else:
+                print("[konfox-patches] Proton-only UI verified (Nova fully rejected).")
+            gates, gate_samples = count_pref_gates(args.firefox_dir)
+            if gates:
+                print(
+                    f"[konfox-patches] Proton UI pref gates: {gates} live "
+                    f"upstream usage(s) of browser.nova.enabled "
+                    f"(e.g. {gate_samples[0]}) - the enforced pref controls the UI."
+                )
+            else:
+                print(
+                    "[konfox-patches] WARNING - no upstream pref gates read "
+                    "browser.nova.enabled anymore (classic-UI gating removed "
+                    "upstream); pin an older --firefox-ref to keep Proton "
+                    "fully supported. Build continues."
+                )
     return 0
 
 

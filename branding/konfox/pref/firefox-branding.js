@@ -200,3 +200,11 @@ pref("browser.tabs.tooltipsShowPidAndActiveness", true);
 pref("media.hevc.enabled", true);
 pref("dom.media.webcodecs.h265.enabled", true);
 
+
+// ---------------------------------------------------------------------------
+// Könfox: Refuse Nova UI - classic Proton only (middle/low-end machines).
+// Step 40 patches the upstream definition itself (false + locked); this
+// fallback default keeps Nova off even if that patch ever failed to apply.
+// ---------------------------------------------------------------------------
+pref("browser.nova.enabled", false);
+pref("browser.aboutaddons.novaThemesPickerEnabled", false);
