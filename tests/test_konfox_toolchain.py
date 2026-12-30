@@ -30,9 +30,9 @@ import install_msvc1444_win7
 import patch_rust_win7
 import verify_win7_pe
 
-# Pillow is needed only by the binary-asset (black & white icon) checks; CI
-# installs it (see build-konfox.yml) and local runs without it skip those
-# checks instead of failing the whole suite.
+# Pillow is needed only by the binary icon-asset checks; CI installs it (see
+# build-konfox.yml) and local runs without it skip those checks instead of
+# failing the whole suite.
 try:
     import PIL  # noqa: F401
 
@@ -1721,12 +1721,21 @@ class KonfoxToolchainTests(unittest.TestCase):
                     "});\n"
                 ),
                 "browser/components/preferences/preferences.js": (
+                    'const CONFIG_PANES = Object.freeze({\n'
+                    '  about: {\n'
+                    '    l10nId: "about-firefox-header",\n'
+                    '    iconSrc: "chrome://browser/skin/sidebar/firefox.svg",\n'
                     '    groupIds: ["updates", "support", "newsletter"],\n'
                     '    groupIds: ["notificationsEntry", "permissions", "dataCollection"],\n'
                     '    visible: () => NimbusFeatures.moreFromMozilla.getVariable("enabled"),\n'
                     '        groupIds: ["browserIconBasic", "browserIconBonus"],\n'
                 ),
                 "browser/components/preferences/preferences.xhtml": (
+                    '      <html:moz-page-nav-button id="category-about-firefox"\n'
+                    '        view="paneAbout"\n'
+                    '        iconsrc="chrome://browser/skin/sidebar/firefox.svg"\n'
+                    '        data-l10n-id="pane-about-firefox-title">\n'
+                    "      </html:moz-page-nav-button>\n"
                     '      <html:moz-page-nav-button id="category-more-from-mozilla"\n'
                     '        hidden="true"\n'
                     '        view="paneMoreFromMozilla">\n'
@@ -1747,7 +1756,7 @@ class KonfoxToolchainTests(unittest.TestCase):
                 p.write_text(content, encoding="utf-8")
 
             touched = apply_win7_patches.patch_konfox_settings_and_ui_cleanup(ff, False)
-            self.assertEqual(len(touched), 8)
+            self.assertEqual(len(touched), 10)
 
             self.assertIn("return false;", (ff / "browser/extensions/newtab/lib/ActivityStream.sys.mjs").read_text())
             self.assertEqual((ff / "browser/extensions/newtab/lib/AboutPreferences.sys.mjs").read_text().count("visible: () => false,"), 4)
@@ -1757,7 +1766,7 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertNotIn("kit-concerned.svg", db)
             self.assertEqual(db.count('imagesrc: "chrome://branding/content/about-logo.svg"'), 2)
             cim = (ff / "browser/components/shell/CustomIconManager.sys.mjs").read_text()
-            self.assertIn('preview: "chrome://branding/content/icon64.png"', cim)
+            self.assertIn('preview: "chrome://branding/content/icon64-contrast.png"', cim)
             self.assertNotIn("retro2004", cim)
             self.assertNotIn("kit:", cim)
             pjs = (ff / "browser/components/preferences/preferences.js").read_text()
@@ -1765,9 +1774,14 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn('groupIds: ["notificationsEntry", "permissions"]', pjs)
             self.assertIn("visible: () => false,", pjs)
             self.assertIn('groupIds: ["browserIconBasic"]', pjs)
+            # About pane icon -> contrast Könfox icon (Settings-only, 29i/29j).
+            self.assertIn('iconSrc: "chrome://branding/content/icon64-contrast.png"', pjs)
+            self.assertNotIn("chrome://browser/skin/sidebar/firefox.svg", pjs)
             px = (ff / "browser/components/preferences/preferences.xhtml").read_text()
             self.assertNotIn('id="helpButton"', px)
             self.assertIn('style="display: none;"', px)
+            self.assertIn('iconsrc="chrome://branding/content/icon64-contrast.png"', px)
+            self.assertNotIn("chrome://browser/skin/sidebar/firefox.svg", px)
             self.assertIn('hidden="true"', (ff / "browser/base/content/aboutDialog.xhtml").read_text())
 
             # Pass 2: 100% idempotent
@@ -3055,11 +3069,11 @@ class KonfoxToolchainTests(unittest.TestCase):
         aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
         self.assertIn("patch_konfox_search_engines(args.firefox_dir, args.dry_run)", aw)
 
-    @unittest.skipUnless(PIL_AVAILABLE, "Pillow (PIL) not installed; contrast-asset checks skipped")
-    def test_contrast_brand_assets_are_black_and_white(self) -> None:
-        """The overlay's About-dialog logo and icon-picker preview are the
-        contrast (black & white) Könfox design: white glyph body, monochrome,
-        at the expected sizes."""
+    @unittest.skipUnless(PIL_AVAILABLE, "Pillow (PIL) not installed; icon-asset checks skipped")
+    def test_brand_icon_assets_contrast_vs_colorful(self) -> None:
+        """The Settings-only contrast (black & white) Könfox icon exists and is
+        truly monochrome, while the general brand logo (About dialog, Kit
+        mascot replacements, promos) keeps the original colorful design."""
         from PIL import Image
 
         def assert_monochrome_white_glyph(path: Path, size: tuple[int, int]) -> None:
@@ -3074,12 +3088,21 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertGreater(bright, len(opaque) * 0.25,
                                f"{path.name} has no white glyph body")
 
-        assert_monochrome_white_glyph(
-            ROOT / "branding/konfox/content/about-logo.png", (192, 192))
-        assert_monochrome_white_glyph(
-            ROOT / "branding/konfox/content/about-logo@2x.png", (384, 384))
+        def assert_colorful(path: Path, size: tuple[int, int]) -> None:
+            im = Image.open(path).convert("RGBA")
+            self.assertEqual(im.size, size)
+            opaque = [p for p in im.getdata() if p[3] > 128]
+            self.assertTrue(opaque, f"{path.name} has no opaque pixels")
+            max_chroma = max(max(p[0], p[1], p[2]) - min(p[0], p[1], p[2]) for p in opaque)
+            self.assertGreaterEqual(max_chroma, 40,
+                                    f"{path.name} lost its original colors")
+
         assert_monochrome_white_glyph(
             ROOT / "branding/konfox/content/icon64-contrast.png", (64, 64))
+        assert_colorful(
+            ROOT / "branding/konfox/content/about-logo.png", (192, 192))
+        assert_colorful(
+            ROOT / "branding/konfox/content/about-logo@2x.png", (384, 384))
 
     def test_no_patch_introduces_a_macro_the_tu_may_not_receive(self) -> None:
         r"""Regression: the reported build failure must be impossible to reintroduce.

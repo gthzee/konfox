@@ -5115,6 +5115,10 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
       29g. Remove "Könfox Nightly support" (#helpButton) and permanently hide
            "More from Könfox Project" (#category-more-from-mozilla) in preferences.xhtml.
       29h. Hide support link (#aboutDialogHelpLink) in classic aboutDialog.xhtml.
+      29i. About pane header icon (preferences.js CONFIG_PANES.about.iconSrc)
+           -> contrast (black & white) Könfox icon (Settings-only).
+      29j. About pane nav button (preferences.xhtml #category-about-firefox)
+           -> contrast (black & white) Könfox icon (Settings-only).
     """
     touched: list[str] = []
 
@@ -5283,7 +5287,8 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
                     "export const ICON_CATALOG = Object.freeze({\n"
                     "  default: Object.freeze({\n"
                     "    iconResourceId: 0,\n"
-                    '    preview: "chrome://branding/content/icon64.png",\n'
+                    "    // [Könfox] Contrast (black & white) Könfox icon (Settings-only).\n"
+                    '    preview: "chrome://branding/content/icon64-contrast.png",\n'
                     '    l10nId: "appearance-browser-icon-default",\n'
                     "  }),\n"
                     "});"
@@ -5362,6 +5367,44 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
             ),
         ],
         marker="[Könfox] Hide About dialog support link",
+    )
+
+    # 29i. preferences.js — About Könfox Nightly pane header icon -> the
+    #      contrast (black & white) Könfox icon. Settings-only: the pane
+    #      config inherits the monochrome Firefox silhouette from
+    #      chrome://browser/skin/sidebar/firefox.svg.
+    _edit(
+        "browser/components/preferences/preferences.js",
+        [
+            (
+                '  about: {\n'
+                '    l10nId: "about-firefox-header",\n'
+                '    iconSrc: "chrome://browser/skin/sidebar/firefox.svg",',
+                '  about: {\n'
+                '    l10nId: "about-firefox-header",\n'
+                "    // [Könfox] About pane icon -> contrast (black & white) Könfox icon.\n"
+                '    iconSrc: "chrome://branding/content/icon64-contrast.png",',
+            ),
+        ],
+        marker="[Könfox] About pane icon -> contrast",
+    )
+
+    # 29j. preferences.xhtml — the "About Könfox Nightly" left-nav button
+    #      shows the same Firefox silhouette; swap it for the contrast icon.
+    _edit(
+        "browser/components/preferences/preferences.xhtml",
+        [
+            (
+                '<html:moz-page-nav-button id="category-about-firefox"\n'
+                '        view="paneAbout"\n'
+                '        iconsrc="chrome://browser/skin/sidebar/firefox.svg"',
+                '<!-- [Könfox] About pane nav icon -> contrast (black & white) Könfox icon. -->\n'
+                '      <html:moz-page-nav-button id="category-about-firefox"\n'
+                '        view="paneAbout"\n'
+                '        iconsrc="chrome://branding/content/icon64-contrast.png"',
+            ),
+        ],
+        marker="[Könfox] About pane nav icon -> contrast",
     )
 
     return touched
