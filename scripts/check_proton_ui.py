@@ -26,9 +26,12 @@ After enforcement the tree is re-audited; anything unenforceable is
 reported as a WARNING. The build continues and never fails because of Nova.
 
 Usage:
-    python3 scripts/check_proton_ui.py <firefox-dir>
+    python3 scripts/check_proton_ui.py <firefox-dir>   enforce + audit a tree
+    python3 scripts/check_proton_ui.py --self-test     validate the policy
+                                                       enforcement itself
 
-Exit codes: 0 = Proton-only enforced (or warned); 2 = usage/missing path.
+Exit codes: 0 = Proton-only enforced (or warned) / self-test passed;
+            1 = self-test failed; 2 = usage/missing path.
 """
 import re
 import sys
@@ -38,6 +41,10 @@ NOVA_PREF_RE = re.compile(r'pref\("browser\.nova')
 ENABLED_FORCED = 'pref("browser.nova.enabled", false, locked);'
 ENABLED_STMT_RE = re.compile(
     r'pref\("browser\.nova\.enabled",\s*(?:true|false)[^;]*\);')
+PICKER_FORCED = 'pref("browser.aboutaddons.novaThemesPickerEnabled", false);'
+PICKER_STMT_RE = re.compile(
+    r'pref\("browser\.aboutaddons\.novaThemesPickerEnabled",'
+    r"\s*(?:true|false)[^;]*\);")
 OTHER_TRUE_RE = re.compile(
     r'(pref\("browser\.nova(?!\.enabled)[^"]*",\s*)true\b')
 PROTON_MARKER = "[Könfox] Proton UI forced"
@@ -126,6 +133,11 @@ def audit_tree(firefox_dir: Path) -> list[str]:
                     problems.append(
                         f"{rel}:{lineno}: browser.nova.enabled must be "
                         f'"{ENABLED_FORCED}" (found: {line.strip()})')
+            elif '"browser.aboutaddons.novaThemesPickerEnabled"' in line:
+                if re.search(r",\s*true\b", line):
+                    problems.append(
+                        f"{rel}:{lineno}: Nova Themes picker pref must "
+                        f"default to false (found: {line.strip()})")
             elif re.search(r",\s*true\b", line):
                 problems.append(
                     f"{rel}:{lineno}: Nova pref defaults to true - a Nova "
@@ -171,6 +183,25 @@ def enforce_tree(firefox_dir: Path) -> tuple[list[str], list[str]]:
                 "statement(s) to false, locked")
             patched = new_text
 
+        # E1b: normalize the Nova-only about:addons themes picker statement.
+        def _repl_picker(m: re.Match) -> str:
+            stmt = m.group(0)
+            if stmt == PICKER_FORCED:
+                return stmt
+            if PROTON_MARKER in text:
+                return PICKER_FORCED
+            return (
+                "// [Könfox] Nova Themes picker disabled (Proton UI forced).\n"
+                + PICKER_FORCED
+            )
+
+        new_text = PICKER_STMT_RE.sub(_repl_picker, patched)
+        if new_text != patched:
+            fixed.append(
+                f"{rel}: normalized novaThemesPickerEnabled statement(s) "
+                "to false")
+            patched = new_text
+
         # E2: flip any other browser.nova* pref that defaults to true.
         flipped_names = re.findall(
             r'pref\("browser\.nova(?!\.enabled)([^"]*)"', patched)
@@ -205,7 +236,91 @@ def enforce_tree(firefox_dir: Path) -> tuple[list[str], list[str]]:
     return fixed, audit_tree(firefox_dir)
 
 
+def self_test() -> int:
+    """
+    Verify the Proton-only policy enforcement itself on synthetic mini-trees.
+    The policy lives in scripts, not documentation: this proves - without any
+    repo file other than this script - that every branch of the enforcer
+    works (variant normalization, future-pref flipping, deleted-definition
+    recovery, idempotency, gate counting).
+    """
+    import tempfile
+
+    failures: list[str] = []
+
+    def make_tree(base: Path, fx: str, css: str = "") -> Path:
+        d = base / "t"
+        (d / "browser/app/profile").mkdir(parents=True, exist_ok=True)
+        (d / "browser/themes/shared").mkdir(parents=True, exist_ok=True)
+        (d / "browser/app/profile/firefox.js").write_text(fx, encoding="utf-8")
+        if css:
+            (d / "browser/themes/shared/gate.css").write_text(css, encoding="utf-8")
+        return d
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+
+        # 1. Any variant form is normalized; the audit is clean afterwards.
+        t = make_tree(
+            root / "c1",
+            "// Global Nova redesign enabled pref\n"
+            'pref("browser.nova.enabled", true);\n'
+            'pref("browser.aboutaddons.novaThemesPickerEnabled", true, sticky);\n')
+        fixed, problems = enforce_tree(t)
+        out = (t / "browser/app/profile/firefox.js").read_text(encoding="utf-8")
+        if problems:
+            failures.append("case1: audit not clean after variant normalization")
+        if 'pref("browser.nova.enabled", false, locked);' not in out:
+            failures.append("case1: browser.nova.enabled not normalized")
+        if 'pref("browser.aboutaddons.novaThemesPickerEnabled", false);' not in out:
+            failures.append("case1: themes picker not disabled")
+
+        # 2. A future Nova pref defaulting to true is force-disabled.
+        t = make_tree(
+            root / "c2",
+            'pref("browser.nova.enabled", false, locked);\n'
+            'pref("browser.nova.someFutureFeature", true, locked);\n')
+        fixed, problems = enforce_tree(t)
+        out = (t / "browser/app/profile/firefox.js").read_text(encoding="utf-8")
+        if problems or 'pref("browser.nova.someFutureFeature", false, locked);' not in out:
+            failures.append("case2: future Nova pref not force-disabled")
+
+        # 3. A deleted definition is re-added disabled & locked.
+        t = make_tree(root / "c3", 'pref("browser.unrelated", true);\n')
+        fixed, problems = enforce_tree(t)
+        out = (t / "browser/app/profile/firefox.js").read_text(encoding="utf-8")
+        if problems or ENABLED_FORCED not in out:
+            failures.append("case3: deleted definition not re-added enforced")
+
+        # 4. Enforcement is idempotent on an enforced tree.
+        fixed2, problems2 = enforce_tree(t)
+        if fixed2 or problems2:
+            failures.append("case4: enforcement is not idempotent")
+
+        # 5. Gate counting: live gates count; definitions & comments do not.
+        t = make_tree(
+            root / "c5",
+            "// Global Nova redesign enabled pref\n"
+            'pref("browser.nova.enabled", false, locked);\n'
+            "// comment mentioning browser.nova.enabled must not count\n",
+            '@media (-moz-pref("browser.nova.enabled")) { #x { y: z; } }\n'
+            '/* comment -moz-pref("browser.nova.enabled") must not count */\n')
+        gates, samples = count_pref_gates(t)
+        if gates != 1:
+            failures.append(f"case5: gate count {gates} != 1")
+
+    if failures:
+        print("FAIL - Proton UI policy self-test:")
+        for f in failures:
+            print("  x " + f)
+        return 1
+    print("PASS - Proton-only UI policy enforcement validated (5 cases).")
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) == 2 and sys.argv[1] == "--self-test":
+        return self_test()
     if len(sys.argv) != 2:
         print(__doc__)
         return 2

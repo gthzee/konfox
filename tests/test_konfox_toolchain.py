@@ -3363,12 +3363,16 @@ class KonfoxToolchainTests(unittest.TestCase):
             cp = (ROOT / "scripts/check_proton_ui.py").read_text(encoding="utf-8")
             self.assertIn("count_pref_gates", cp)
             self.assertIn("--firefox-ref", cp)
-            # The policy is documented in the README (quote style agnostic:
-            # the file uses typographic quotes).
-            readme = (ROOT / "README.md").read_text(encoding="utf-8")
-            self.assertIn("Proton-Only UI Policy", readme)
-            self.assertRegex(
-                readme, r"from .?unsupported.? back to .?supported")
+            # The policy is enforced, validated and verified by SCRIPT, not
+            # documentation: the enforcer self-test proves every branch of
+            # the policy works on synthetic trees. CI runs it directly.
+            import subprocess
+            r = subprocess.run(
+                [sys.executable, str(ROOT / "scripts/check_proton_ui.py"), "--self-test"],
+                capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("PASS", r.stdout)
+            self.assertIn("policy enforcement validated", r.stdout)
 
     def test_no_patch_introduces_a_macro_the_tu_may_not_receive(self) -> None:
         r"""Regression: the reported build failure must be impossible to reintroduce.
