@@ -1729,6 +1729,23 @@ class KonfoxToolchainTests(unittest.TestCase):
                     '    groupIds: ["notificationsEntry", "permissions", "dataCollection"],\n'
                     '    visible: () => NimbusFeatures.moreFromMozilla.getVariable("enabled"),\n'
                     '        groupIds: ["browserIconBasic", "browserIconBonus"],\n'
+                    '  });\n'
+                    '  if (redesignEnabled) {\n'
+                    '      SettingPaneManager.registerPane("browserIcon", {\n'
+                    '        parent: "appearance",\n'
+                    '        iconSrc: "chrome://browser/skin/sidebar/firefox.svg",\n'
+                    '        groupIds: ["browserIconBasic", "browserIconBonus"],\n'
+                    '        module: "chrome://browser/content/preferences/config/browser-icon.mjs",\n'
+                    '      });\n'
+                    '  }\n'
+                ),
+                "browser/components/preferences/config/appearance.mjs": (
+                    '  browserIconEntry: {\n'
+                    '    l10nId: "appearance-browser-icon-entry-group",\n'
+                    '    iconSrc: "chrome://browser/skin/sidebar/firefox.svg",\n'
+                    '    headingLevel: 2,\n'
+                    '    controlAttrs: { badge: "new" },\n'
+                    '  },\n'
                 ),
                 "browser/components/preferences/preferences.xhtml": (
                     '      <html:moz-page-nav-button id="category-about-firefox"\n'
@@ -1756,7 +1773,7 @@ class KonfoxToolchainTests(unittest.TestCase):
                 p.write_text(content, encoding="utf-8")
 
             touched = apply_win7_patches.patch_konfox_settings_and_ui_cleanup(ff, False)
-            self.assertEqual(len(touched), 10)
+            self.assertEqual(len(touched), 12)
 
             self.assertIn("return false;", (ff / "browser/extensions/newtab/lib/ActivityStream.sys.mjs").read_text())
             self.assertEqual((ff / "browser/extensions/newtab/lib/AboutPreferences.sys.mjs").read_text().count("visible: () => false,"), 4)
@@ -1766,7 +1783,9 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertNotIn("kit-concerned.svg", db)
             self.assertEqual(db.count('imagesrc: "chrome://branding/content/about-logo.svg"'), 2)
             cim = (ff / "browser/components/shell/CustomIconManager.sys.mjs").read_text()
-            self.assertIn('preview: "chrome://branding/content/icon64-contrast.png"', cim)
+            self.assertIn('preview: "chrome://branding/content/icon64.png"', cim,
+                          "the picker's Default item keeps the colorful icon preview")
+            self.assertNotIn("icon64-contrast", cim)
             self.assertNotIn("retro2004", cim)
             self.assertNotIn("kit:", cim)
             pjs = (ff / "browser/components/preferences/preferences.js").read_text()
@@ -1774,9 +1793,15 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertIn('groupIds: ["notificationsEntry", "permissions"]', pjs)
             self.assertIn("visible: () => false,", pjs)
             self.assertIn('groupIds: ["browserIconBasic"]', pjs)
-            # About pane icon -> contrast Könfox icon (Settings-only, 29i/29j).
-            self.assertIn('iconSrc: "chrome://branding/content/icon64-contrast.png"', pjs)
+            # About pane + Browser-icon sub-pane icons -> contrast Könfox
+            # icon (Settings-only, 29i/29l).
+            self.assertEqual(
+                pjs.count('iconSrc: "chrome://branding/content/icon64-contrast.png"'), 2)
             self.assertNotIn("chrome://browser/skin/sidebar/firefox.svg", pjs)
+            # The "Browser icon" entry icon beside the label (29k).
+            app = (ff / "browser/components/preferences/config/appearance.mjs").read_text()
+            self.assertIn('iconSrc: "chrome://branding/content/icon64-contrast.png"', app)
+            self.assertNotIn("chrome://browser/skin/sidebar/firefox.svg", app)
             px = (ff / "browser/components/preferences/preferences.xhtml").read_text()
             self.assertNotIn('id="helpButton"', px)
             self.assertIn('style="display: none;"', px)
@@ -3005,19 +3030,17 @@ class KonfoxToolchainTests(unittest.TestCase):
             self.assertEqual(apply_branding.patch_brandings_ftl(ff), [],
                              "brandings.ftl rename must be idempotent")
 
-            # Contrast (black & white) icon picker.
+            # Contrast (black & white) icon asset registration. The picker's
+            # "Default" item keeps the colorful icon preview; only the asset
+            # is registered here (Settings chrome uses it via steps 29i-29l).
             t2 = apply_branding.patch_browser_icon_contrast(ff)
-            self.assertEqual(sorted(t2), sorted([
-                "browser/branding/konfox/content/jar.mn",
-                "browser/components/shell/CustomIconManager.sys.mjs",
-            ]))
+            self.assertEqual(t2, ["browser/branding/konfox/content/jar.mn"])
             jar_out = (ff / "browser/branding/konfox/content/jar.mn").read_text(encoding="utf-8")
             self.assertIn("  content/branding/icon64-contrast.png", jar_out)
             cim_out = (ff / "browser/components/shell/CustomIconManager.sys.mjs").read_text(encoding="utf-8")
-            self.assertIn('preview: "chrome://branding/content/icon64-contrast.png",', cim_out)
-            self.assertNotIn('preview: "chrome://branding/content/icon64.png",', cim_out)
-            self.assertIn("iconResourceId: 0,", cim_out,
-                          "the executable's own icon stays the applied icon")
+            self.assertIn('preview: "chrome://branding/content/icon64.png",', cim_out,
+                          "the picker's Default item keeps the colorful icon preview")
+            self.assertNotIn("icon64-contrast", cim_out)
             self.assertEqual(apply_branding.patch_browser_icon_contrast(ff), [],
                              "contrast-icon patch must be idempotent")
 

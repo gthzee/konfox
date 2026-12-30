@@ -5119,6 +5119,10 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
            -> contrast (black & white) Könfox icon (Settings-only).
       29j. About pane nav button (preferences.xhtml #category-about-firefox)
            -> contrast (black & white) Könfox icon (Settings-only).
+      29k. "Browser icon" entry icon beside the label (appearance.mjs
+           browserIconEntry iconSrc) -> contrast Könfox icon (Settings-only).
+      29l. Browser-icon sub-pane header (preferences.js registerPane
+           "browserIcon" iconSrc) -> contrast Könfox icon (Settings-only).
     """
     touched: list[str] = []
 
@@ -5287,8 +5291,7 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
                     "export const ICON_CATALOG = Object.freeze({\n"
                     "  default: Object.freeze({\n"
                     "    iconResourceId: 0,\n"
-                    "    // [Könfox] Contrast (black & white) Könfox icon (Settings-only).\n"
-                    '    preview: "chrome://branding/content/icon64-contrast.png",\n'
+                    '    preview: "chrome://branding/content/icon64.png",\n'
                     '    l10nId: "appearance-browser-icon-default",\n'
                     "  }),\n"
                     "});"
@@ -5405,6 +5408,44 @@ def patch_konfox_settings_and_ui_cleanup(firefox_dir: Path, dry_run: bool) -> li
             ),
         ],
         marker="[Könfox] About pane nav icon -> contrast",
+    )
+
+    # 29k. appearance.mjs — the Firefox icon shown beside the "Browser icon"
+    #      label in Appearance becomes the contrast (black & white) Könfox
+    #      icon. The picker's "Default" item preview itself stays the
+    #      colorful Könfox icon (what "Default" actually applies).
+    _edit(
+        "browser/components/preferences/config/appearance.mjs",
+        [
+            (
+                '  browserIconEntry: {\n'
+                '    l10nId: "appearance-browser-icon-entry-group",\n'
+                '    iconSrc: "chrome://browser/skin/sidebar/firefox.svg",',
+                '  browserIconEntry: {\n'
+                '    l10nId: "appearance-browser-icon-entry-group",\n'
+                "    // [Könfox] Browser icon entry icon -> contrast (black & white) Könfox icon.\n"
+                '    iconSrc: "chrome://branding/content/icon64-contrast.png",',
+            ),
+        ],
+        marker="[Könfox] Browser icon entry icon -> contrast",
+    )
+
+    # 29l. preferences.js — the Browser-icon sub-pane (opened from the entry
+    #      above) also carries the Firefox silhouette; same contrast swap.
+    _edit(
+        "browser/components/preferences/preferences.js",
+        [
+            (
+                '      SettingPaneManager.registerPane("browserIcon", {\n'
+                '        parent: "appearance",\n'
+                '        iconSrc: "chrome://browser/skin/sidebar/firefox.svg",',
+                '      SettingPaneManager.registerPane("browserIcon", {\n'
+                '        parent: "appearance",\n'
+                "        // [Könfox] Browser-icon sub-pane icon -> contrast (black & white) Könfox icon.\n"
+                '        iconSrc: "chrome://branding/content/icon64-contrast.png",',
+            ),
+        ],
+        marker="[Könfox] Browser-icon sub-pane icon -> contrast",
     )
 
     return touched

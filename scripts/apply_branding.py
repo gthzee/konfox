@@ -500,21 +500,18 @@ def patch_brandings_ftl(firefox_dir: Path) -> list[str]:
 
 def patch_browser_icon_contrast(firefox_dir: Path) -> list[str]:
     """
-    Point the Appearance > Browser icon picker at the Könfox contrast
-    (black & white) logo instead of the colorful default icon, and register
-    the new asset in the branding jar manifest.
+    Register the Settings-only contrast (black & white) Könfox icon asset in
+    the branding jar manifest so chrome://branding/content/icon64-contrast.png
+    resolves.
 
-    * browser/branding/konfox/content/jar.mn — package
-      content/branding/icon64-contrast.png (shipped with the overlay).
-    * browser/components/shell/CustomIconManager.sys.mjs — the picker's
-      "default" entry preview becomes icon64-contrast.png; iconResourceId
-      stays 0 (the executable's own icon), so Windows continues to use the
-      Könfox firefox.ico everywhere.
+    The picker's "Default" item itself keeps the colorful icon preview
+    (chrome://branding/content/icon64.png — the executable's own icon, which
+    is what "Default" applies); the contrast icon is used by the Settings
+    chrome around the picker and the About pane (patch steps 29i/29j/29k/29l).
 
-    Idempotent: no-op when the preview already points at the contrast icon.
+    Idempotent: no-op when the asset is already registered.
     """
     touched: list[str] = []
-    overlay_marker = "// [Könfox] Contrast (black & white) Könfox icon."
 
     jar = firefox_dir / "browser/branding/konfox/content/jar.mn"
     if jar.is_file() and "icon64-contrast.png" not in jar.read_text(encoding="utf-8"):
@@ -528,22 +525,8 @@ def patch_browser_icon_contrast(firefox_dir: Path) -> list[str]:
         jar.write_text(text, encoding="utf-8")
         touched.append("browser/branding/konfox/content/jar.mn")
 
-    cim = firefox_dir / "browser/components/shell/CustomIconManager.sys.mjs"
-    if cim.is_file():
-        text = cim.read_text(encoding="utf-8")
-        old = '    preview: "chrome://branding/content/icon64.png",'
-        if old in text and overlay_marker not in text:
-            text = text.replace(
-                old,
-                f"    {overlay_marker}\n"
-                '    preview: "chrome://branding/content/icon64-contrast.png",',
-                1,
-            )
-            cim.write_text(text, encoding="utf-8")
-            touched.append("browser/components/shell/CustomIconManager.sys.mjs")
-
     if touched:
-        print("[konfox-branding] Browser icon picker now uses the contrast Könfox icon.")
+        print("[konfox-branding] Registered the contrast Könfox icon asset (Settings-only).")
     return touched
 
 
