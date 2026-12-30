@@ -8009,6 +8009,83 @@ def patch_konfox_search_engines(firefox_dir: Path, dry_run: bool) -> list[str]:
     return touched
 
 
+def patch_konfox_proton_ui(firefox_dir: Path, dry_run: bool) -> list[str]:
+    r"""
+    Step 40 — force the classic Proton UI: disable and lock Mozilla's "Nova"
+    redesign (Firefox 157+).
+
+    Upstream ships the classic Proton UI alongside Nova and selects between
+    them with the pref browser.nova.enabled. Firefox 157 turned Nova on by
+    default and Firefox 162 locked the pref to true, making Nova mandatory;
+    the classic UI code is still shipped and every Nova layer (CSS
+    -moz-pref("browser.nova.enabled") gates, density defaults, about:welcome,
+    themes picker) is derived from that one pref.
+
+    This step flips the definition in browser/app/profile/firefox.js:
+
+      pref("browser.nova.enabled", true, locked);
+        -> pref("browser.nova.enabled", false, locked);
+
+    Keeping `locked` (with the opposite value) means the pref cannot be
+    re-enabled at runtime — Nova UI is gone completely and the browser
+    always paints the classic Proton layers, while a user toggling
+    about:config cannot turn Nova back on. The Nova-only themes picker in
+    about:addons (browser.aboutaddons.novaThemesPickerEnabled) is disabled
+    as well.
+
+    If upstream removes the pref or the classic UI code, the anchor goes
+    missing and this step prints a WARNING (the classic UI can no longer be
+    restored by patching alone; the build would then need an older
+    firefox_ref).
+
+    Idempotent via the [Könfox] marker.
+    """
+    touched: list[str] = []
+    fxjs = firefox_dir / "browser/app/profile/firefox.js"
+    if not fxjs.is_file():
+        return touched
+    orig = fxjs.read_text(encoding="utf-8")
+    if "[Könfox] Proton UI forced" in orig:
+        return touched
+
+    old_global = (
+        "// Global Nova redesign enabled pref\n"
+        'pref("browser.nova.enabled", true, locked);\n'
+    )
+    new_global = (
+        "// Global Nova redesign enabled pref\n"
+        "// [Könfox] Proton UI forced: Nova disabled and locked off. The classic\n"
+        "// Proton layers are selected by this pref; keeping it locked with the\n"
+        "// opposite value makes the classic UI mandatory and unrestorable.\n"
+        'pref("browser.nova.enabled", false, locked);\n'
+    )
+    old_picker = 'pref("browser.aboutaddons.novaThemesPickerEnabled", true);\n'
+    new_picker = (
+        "// [Könfox] Nova Themes picker disabled (Proton UI forced).\n"
+        'pref("browser.aboutaddons.novaThemesPickerEnabled", false);\n'
+    )
+
+    patched = orig
+    changed = False
+    if old_global in patched:
+        patched = patched.replace(old_global, new_global, 1)
+        changed = True
+    if old_picker in patched:
+        patched = patched.replace(old_picker, new_picker, 1)
+        changed = True
+    if not changed:
+        print(
+            "[konfox-patches] WARNING: browser.nova.enabled definition not found in "
+            "browser/app/profile/firefox.js; classic (Proton) UI may have been "
+            "removed upstream. No Nova->Proton patch applied."
+        )
+        return touched
+    if not dry_run:
+        fxjs.write_text(patched, encoding="utf-8")
+    touched.append("browser/app/profile/firefox.js")
+    return touched
+
+
 def patch_konfox_registry_root(firefox_dir: Path, dry_run: bool) -> list[str]:
     r"""
     Step 37 - move every Könfox registry location to Software\Konfox\Konfox.
@@ -8308,6 +8385,7 @@ def main() -> int:
         ("Könfox application identity (no Firefox left in NSIS / shell registration)", lambda: patch_konfox_app_identity(args.firefox_dir, args.dry_run)),
         ("Könfox registry root -> Software\\Konfox\\Konfox (vendor\\app, no Mozilla/Firefox key)", lambda: patch_konfox_registry_root(args.firefox_dir, args.dry_run)),
         ("Search engines: remove Wikipedia & Perplexity from 'Additional search engines'", lambda: patch_konfox_search_engines(args.firefox_dir, args.dry_run)),
+        ("Proton UI: disable & lock the Nova redesign (browser.nova.enabled=false, locked)", lambda: patch_konfox_proton_ui(args.firefox_dir, args.dry_run)),
         ("patches/series", lambda: apply_patch_series(args.firefox_dir, args.patches_dir, args.dry_run)),
     ):
         touched = fn()

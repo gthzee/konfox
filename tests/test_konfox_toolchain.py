@@ -3127,6 +3127,55 @@ class KonfoxToolchainTests(unittest.TestCase):
         assert_colorful(
             ROOT / "branding/konfox/content/about-logo@2x.png", (384, 384))
 
+    def test_step40_proton_ui_forced(self) -> None:
+        """Step 40: Nova redesign disabled & locked off; classic Proton UI is
+        the only UI. The Nova-only about:addons themes picker is disabled."""
+        fxjs_body = (
+            "# Some header\n"
+            'pref("browser.uidensity.customizeTip", 1);\n'
+            "\n"
+            "// Global Nova redesign enabled pref\n"
+            'pref("browser.nova.enabled", true, locked);\n'
+            "\n"
+            "// Whether the Nova Themes picker should be enabled in the about:addons page.\n"
+            "// (needs also browser.nova.enabled for the Nova Themes picker to be shown\n"
+            "// in the about:addons page.)\n"
+            'pref("browser.aboutaddons.novaThemesPickerEnabled", true);\n'
+            "\n"
+            'pref("browser.someother.pref", true);\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            ff = Path(tmp) / "firefox"
+            p = ff / "browser/app/profile/firefox.js"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(fxjs_body, encoding="utf-8")
+
+            touched = apply_win7_patches.patch_konfox_proton_ui(ff, dry_run=False)
+            self.assertEqual(touched, ["browser/app/profile/firefox.js"])
+
+            out = p.read_text(encoding="utf-8")
+            self.assertIn('pref("browser.nova.enabled", false, locked);', out)
+            self.assertNotIn('pref("browser.nova.enabled", true, locked);', out)
+            self.assertIn("[Könfox] Proton UI forced", out)
+            self.assertIn('pref("browser.aboutaddons.novaThemesPickerEnabled", false);', out)
+            self.assertNotIn('pref("browser.aboutaddons.novaThemesPickerEnabled", true);', out)
+            self.assertIn('pref("browser.someother.pref", true);', out,
+                          "unrelated prefs must stay untouched")
+            self.assertEqual(apply_win7_patches.patch_konfox_proton_ui(ff, dry_run=False), [],
+                             "step 40 must be idempotent")
+
+            # Missing anchor -> warning path, no change.
+            p.write_text("// no nova pref in this tree\n", encoding="utf-8")
+            self.assertEqual(apply_win7_patches.patch_konfox_proton_ui(ff, dry_run=False), [])
+
+        # Step 40 is wired into main().
+        aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
+        self.assertIn("patch_konfox_proton_ui(args.firefox_dir, args.dry_run)", aw)
+        # The release body no longer advertises Nova UI.
+        wf = (ROOT / ".github/workflows/build-konfox.yml").read_text(encoding="utf-8")
+        self.assertIn("- Proton UI", wf)
+        self.assertNotIn("- Nova UI", wf)
+
     def test_no_patch_introduces_a_macro_the_tu_may_not_receive(self) -> None:
         r"""Regression: the reported build failure must be impossible to reintroduce.
 
