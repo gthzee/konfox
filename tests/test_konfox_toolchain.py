@@ -30,6 +30,16 @@ import install_msvc1444_win7
 import patch_rust_win7
 import verify_win7_pe
 
+# Pillow is needed only by the binary-asset (black & white icon) checks; CI
+# installs it (see build-konfox.yml) and local runs without it skip those
+# checks instead of failing the whole suite.
+try:
+    import PIL  # noqa: F401
+
+    PIL_AVAILABLE = True
+except ImportError:
+    PIL_AVAILABLE = False
+
 
 def build_synthetic_pe64(imports: list[tuple[str, list[str]]]) -> bytes:
     """Construct a minimal valid PE32+ (x64) binary with a real .rdata Import Table."""
@@ -3045,7 +3055,11 @@ class KonfoxToolchainTests(unittest.TestCase):
         aw = (ROOT / "scripts/apply_win7_patches.py").read_text(encoding="utf-8")
         self.assertIn("patch_konfox_search_engines(args.firefox_dir, args.dry_run)", aw)
 
-        # --- 5. the overlay ships the contrast assets ----------------------
+    @unittest.skipUnless(PIL_AVAILABLE, "Pillow (PIL) not installed; contrast-asset checks skipped")
+    def test_contrast_brand_assets_are_black_and_white(self) -> None:
+        """The overlay's About-dialog logo and icon-picker preview are the
+        contrast (black & white) Könfox design: white glyph body, monochrome,
+        at the expected sizes."""
         from PIL import Image
 
         def assert_monochrome_white_glyph(path: Path, size: tuple[int, int]) -> None:
