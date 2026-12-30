@@ -38,6 +38,9 @@ jobs:
       - name: Checkout Könfox build toolkit
         uses: actions/checkout@v4
 
+      - name: Install Pillow for self-tests (ubuntu-24.04 Python is PEP 668 externally managed)
+        run: python3 -m pip install --break-system-packages --quiet Pillow
+
       - name: Run Könfox self-tests
         run: python3 tests/test_konfox_toolchain.py
 
