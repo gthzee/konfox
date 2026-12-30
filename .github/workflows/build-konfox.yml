@@ -38,9 +38,6 @@ jobs:
       - name: Checkout Könfox build toolkit
         uses: actions/checkout@v4
 
-      - name: Install Pillow for self-tests (ubuntu-24.04 Python is PEP 668 externally managed)
-        run: python3 -m pip install --break-system-packages --quiet Pillow
-
       - name: Run Könfox self-tests
         run: python3 tests/test_konfox_toolchain.py
 
@@ -50,7 +47,11 @@ jobs:
           if [ -n "${{ inputs.rust_version }}" ]; then
             RV="${{ inputs.rust_version }}"
           else
-            RV=$(curl -fsSL "https://raw.githubusercontent.com/mozilla-firefox/firefox/${{ inputs.firefox_ref }}/docs/writing-rust-code/update-policy.md" | python3 scripts/detect_rust_version.py)
+            RV=$(curl -fsSL "https://raw.githubusercontent.com/mozilla-firefox/firefox/${{ inputs.firefox_ref }}/docs/writing-rust-code/update-policy.md" | python3 -c '
+          import re, sys
+          versions = re.findall(r"\|\s*Firefox\s+\d+\s*\|\s*Rust\s+([0-9]+\.[0-9]+\.[0-9]+)", sys.stdin.read())
+          print(versions[-1] if versions else "1.100.0")
+          ')
           fi
           echo "Detected Rust version: $RV"
           echo "rust_version=$RV" >> "$GITHUB_OUTPUT"
@@ -330,9 +331,8 @@ jobs:
           name: "Könfox Nightly (Win7 SP1 x64) — Build #${{ github.run_number }}"
           prerelease: true
           body: |
-            **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
+            Automated Linux -> Windows 7 SP1 x64 cross-compile of **Könfox Nightly** (based on `mozilla-firefox/firefox@${{ steps.changes.outputs.firefox_rev }}`, built with Win7-patched Rust `${{ needs.build-patched-rust.outputs.rust_version }}`).
 
-            - Nova UI
             - PE Subsystem version: **6.01 (Windows 7 SP1)**
             - Windows content sandbox: **Enabled**
             - Bundled MSVC CRT + UCRT DLLs: **Included**
