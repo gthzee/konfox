@@ -117,6 +117,20 @@ Common flags:
 
 ---
 
+## Proton-Only UI Policy (Nova UI refused)
+
+Könfox follows the same mission as its Windows 7 patches: **from "unsupported" back to "supported."** Mozilla's *Nova* redesign (Firefox 157+) replaced the classic, lighter **Proton** UI and was made mandatory (pref locked) in Firefox 162 — and Mozilla plans to delete the classic UI code entirely. Nova's gradients, rounded/layered compositing and heavier repaint behavior cost GPU/CPU that middle- and low-end machines do not have.
+
+Könfox builds therefore **never ship Nova UI**, enforced at three levels — and the build always *succeeds* (it never fails because of Nova):
+
+1. **Pref hardening (step 40 + self-healing enforcement).** `browser.nova.enabled` is normalized to `false, locked` no matter what value/flags upstream gives it, and the Nova Themes picker is disabled. `locked` keeps Nimbus rollouts and `about:config` from re-enabling Nova.
+2. **Self-healing enforcement (`scripts/check_proton_ui.py`).** After patching (and again in `build.sh`'s patch stage), *every* `browser.nova*` pref that defaults to `true` — including brand-new future Nova feature prefs — is force-disabled in the tree; if upstream deletes the pref definition, it is re-added disabled & locked. Anything unenforceable is a loud **warning**, never a build failure.
+3. **Pref-gate tripwire.** The build reports how many live upstream code paths still *read* `browser.nova.enabled`. If that count reaches zero (Mozilla stripped the classic-UI pref gates), the warning says exactly what to do: pin an older `--firefox-ref` to keep the classic Proton UI fully supported.
+
+The same philosophy as the Win7 patcher: upstream deprecates it, Könfox patches it back to supported.
+
+---
+
 ## Credits & Acknowledgments
 
 - **[Mozilla](https://www.mozilla.org/) & Firefox Contributors** — For developing and maintaining Firefox Nightly, Gecko, and SpiderMonkey under the [Mozilla Public License 2.0 (MPL-2.0)](https://www.mozilla.org/en-US/MPL/2.0/).
