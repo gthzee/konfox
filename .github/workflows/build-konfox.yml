@@ -42,7 +42,9 @@ jobs:
         run: python3 -m pip install --break-system-packages --quiet Pillow
 
       - name: Run Könfox self-tests
-        run: python3 tests/test_konfox_toolchain.py
+        run: |
+          python3 tests/test_konfox_toolchain.py
+          python3 scripts/check_proton_ui.py --self-test
 
       - name: Auto-detect required Rust version from Firefox Nightly
         id: detect
